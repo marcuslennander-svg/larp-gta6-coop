@@ -52,6 +52,10 @@ impl RemotePlayerBuf {
         }
     }
 
+    pub fn peek_latest(&self) -> Option<PlayerState> {
+        BUFFERS.lock().ok().and_then(|b| b.player.peek_latest())
+    }
+
     pub fn sample(&mut self, now_ms: u64) -> Option<PlayerState> {
         BUFFERS
             .lock()
@@ -85,6 +89,10 @@ impl RemoteVehicleBuf {
         if let Ok(mut b) = BUFFERS.lock() {
             b.vehicle.push(recv_ms, state);
         }
+    }
+
+    pub fn peek_latest(&self) -> Option<VehicleState> {
+        BUFFERS.lock().ok().and_then(|b| b.vehicle.peek_latest())
     }
 
     pub fn sample(&mut self, now_ms: u64) -> Option<VehicleState> {

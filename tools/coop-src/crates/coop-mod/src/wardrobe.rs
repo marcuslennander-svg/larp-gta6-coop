@@ -66,6 +66,14 @@ pub fn detect_story_char(natives: &NativeTable, ped: Entity) -> u32 {
     0
 }
 
+#[inline]
+pub fn is_valid_inv_id(inv: i32) -> bool {
+    // Verified in game_scarlett_master.exe RVA 0x3E8A2D0 -> 0x3EA8150:
+    // Failure returns -1 (0xFFFF_FFFF); valid RAGE 9 inventory handles often have bit 31 set
+    // (e.g. 0xC000_0003 = -1073741821i32), so `inv <= 0` rejected valid inventories!
+    inv != 0 && inv != -1
+}
+
 /// Scans a ped's GTA VI wardrobe inventory tree and returns owned clothing/hair/accessory entries.
 pub fn scan_wardrobe(natives: &NativeTable, ped: Entity) -> (i32, Vec<WardrobeEntry>) {
     let mut entries = Vec::new();
@@ -75,8 +83,8 @@ pub fn scan_wardrobe(natives: &NativeTable, ped: Entity) -> (i32, Vec<WardrobeEn
     let inv = natives
         .call(id::INVENTORY_GET_INVENTORY_ID_FROM_PED, &[ped.a, ped.b])
         .map(|r| r[0] as i32)
-        .unwrap_or(0);
-    if inv <= 0 {
+        .unwrap_or(-1);
+    if !is_valid_inv_id(inv) {
         return (0, entries);
     }
 
@@ -204,7 +212,7 @@ pub fn diagnose(natives: &NativeTable, ped: Entity) -> String {
         .map(|r| r[0] as i32);
     let inv = match inv {
         None => return "inventory native missing from this game build".to_string(),
-        Some(i) if i <= 0 => return format!("ped has no inventory (id={})", i),
+        Some(i) if !is_valid_inv_id(i) => return format!("ped has no inventory (id={})", i),
         Some(i) => i,
     };
     let zero_guid = GuidBuf::default();
@@ -245,15 +253,15 @@ pub fn diagnose(natives: &NativeTable, ped: Entity) -> String {
     let (_, entries) = scan_wardrobe(natives, ped);
     let worn = entries.iter().filter(|e| e.worn).count();
     format!(
-        "inventory {} wardrobe ok: {} items, {} marked worn",
-        inv,
+        "inventory 0x{:08X} wardrobe ok: {} items, {} marked worn",
+        inv as u32,
         entries.len(),
         worn
     )
 }
 
 pub fn equip_guid(natives: &NativeTable, inv: i32, guid: [u64; 2], on: bool) -> bool {
-    if inv <= 0 {
+    if !is_valid_inv_id(inv) {
         return false;
     }
     let g = GuidBuf([guid[0], guid[1], 0, 0]);
@@ -310,7 +318,7 @@ pub fn apply_outfit_to_inventory(
 
     if !outfit.worn_items.is_empty() {
         let (inv, entries) = scan_wardrobe(natives, ped);
-        if inv > 0 {
+        if is_valid_inv_id(inv) {
             let matched = entries
                 .iter()
                 .filter(|e| outfit.worn_items.contains(&e.item_id))
@@ -337,4 +345,18 @@ pub fn apply_outfit_to_inventory(
         changed = true;
     }
     (changed, 0, outfit.worn_items.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_inv_id;
+
+    #[test]
+    fn accepts_rage9_high_bit_inventory_handles() {
+        // Real Jason handle observed in coop-mod.log: 0xC000_0003 == -1073741821i32
+        assert!(is_valid_inv_id(0xC000_0003u32 as i32));
+        assert!(is_valid_inv_id(1));
+        assert!(!is_valid_inv_id(0));
+        assert!(!is_valid_inv_id(-1));
+    }
 }
