@@ -341,6 +341,11 @@ struct EngineRuntime {
     p2_last_task_target: Option<[f32; 3]>,
     p2_last_moving: bool,
     p2_last_blend: f32,
+    /// Player 2's Jason/Lucia is frozen in place while they stand still: the game's own
+    /// protagonist logic walks a story character off the moment our task ends.
+    p2_pinned: bool,
+    /// Frame we asked Player 2's puppet to climb out of its car (None = not leaving).
+    p2_exit_frame: Option<u64>,
     p2_same_char_notified: bool,
     p2_last_weapon: u32,
 
@@ -505,6 +510,8 @@ pub fn install_engine_hook(
             p2_last_task_target: None,
             p2_last_moving: false,
             p2_last_blend: 0.0,
+            p2_pinned: false,
+            p2_exit_frame: None,
             p2_same_char_notified: false,
             p2_last_weapon: 0,
             p2_veh: Entity::NONE,
@@ -1785,6 +1792,9 @@ impl EngineRuntime {
         if self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped) {
             if !self.p2_is_perschar {
                 self.natives.delete_ped(self.p2_ped);
+            } else if self.p2_ped != self.saved_story_ped && self.p2_pinned {
+                // Handing Jason/Lucia back to the game: don't leave them frozen.
+                self.natives.freeze_entity_position(self.p2_ped, false);
             } else if self.p2_ped == self.saved_story_ped {
                 self.natives.clear_ped_tasks_immediately(self.p2_ped);
                 self.natives.set_entity_visible(self.p2_ped, false);
@@ -1801,6 +1811,16 @@ impl EngineRuntime {
         self.p2_last_task_target = None;
         self.p2_last_moving = false;
         self.p2_last_weapon = 0;
+        self.p2_pinned = false;
+        self.p2_exit_frame = None;
+    }
+
+    /// Freezes or frees Player 2's puppet in place (only calls the game when it changes).
+    fn set_p2_pinned(&mut self, pin: bool) {
+        if self.p2_pinned != pin {
+            self.natives.freeze_entity_position(self.p2_ped, pin);
+            self.p2_pinned = pin;
+        }
     }
 
     fn current_body(&self) -> PuppetBody {
@@ -1860,7 +1880,9 @@ impl EngineRuntime {
             .unwrap_or(rv.pos);
         if rv.occupied {
             let dist = dist3(cur, rv.pos);
-            if dist > 10.0 {
+            // A fast car moves several metres between snapshots: allow more before snapping.
+            let snap_at = (10.0 + rv.speed * 0.25).min(25.0);
+            if dist > snap_at {
                 self.natives
                     .set_entity_coords_no_offset(veh, Vec3::from_arr(rv.pos));
                 self.natives.set_entity_heading(veh, rv.heading);
@@ -1872,16 +1894,32 @@ impl EngineRuntime {
                 self.natives
                     .set_entity_heading(veh, lerp_angle_rad(cur_h, rv.heading, 0.35));
             } else {
-                let corr = [
-                    (rv.pos[0] - cur[0]) * 3.5,
-                    (rv.pos[1] - cur[1]) * 3.5,
+                // Their velocity plus a pull toward where they are. The pull closes a gap in
+                // about a third of a second but never shoves harder than 6 m/s, so a late
+                // snapshot nudges the car instead of making it lurch.
+                let mut corr = [
+                    (rv.pos[0] - cur[0]) * 3.2,
+                    (rv.pos[1] - cur[1]) * 3.2,
                     (rv.pos[2] - cur[2]).clamp(-2.5, 2.5) * 1.8,
                 ];
+                let corr_xy = (corr[0] * corr[0] + corr[1] * corr[1]).sqrt();
+                if corr_xy > 6.0 {
+                    corr[0] *= 6.0 / corr_xy;
+                    corr[1] *= 6.0 / corr_xy;
+                }
                 let v_cmd = [rv.vel[0] + corr[0], rv.vel[1] + corr[1], rv.vel[2] + corr[2]];
                 self.natives.set_entity_velocity(veh, Vec3::from_arr(v_cmd));
+                // Turn toward their heading; skip tiny corrections so a car going straight is
+                // left to its own physics.
                 let cur_h = self.natives.get_entity_heading(veh);
-                self.natives
-                    .set_entity_heading(veh, lerp_angle_rad(cur_h, rv.heading, 0.42));
+                let diff = (rv.heading - cur_h + std::f32::consts::PI)
+                    .rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                if diff.abs() > 0.006 {
+                    let rate = if diff.abs() > 0.3 { 0.6 } else { 0.42 };
+                    self.natives
+                        .set_entity_heading(veh, lerp_angle_rad(cur_h, rv.heading, rate));
+                }
                 self.natives.set_vehicle_steer_bias(veh, rv.steer);
             }
         } else if dist3(cur, rv.pos) > 12.0 {
@@ -2360,6 +2398,8 @@ impl EngineRuntime {
                         self.p2_last_weapon = 0;
                         self.p2_last_moving = false;
                         self.p2_last_task_target = None;
+                        self.p2_pinned = false;
+                        self.p2_exit_frame = None;
                         let pos = self
                             .natives
                             .get_entity_coords(ped)
@@ -2432,6 +2472,8 @@ impl EngineRuntime {
                             self.p2_perschar_hash = char_hash;
                             self.p2_last_moving = false;
                             self.p2_last_task_target = None;
+                            self.p2_pinned = false;
+                            self.p2_exit_frame = None;
                             let pos = self.natives.get_entity_coords(new_ped).unwrap_or_default();
                             attach_blip(
                                 &self.natives,
@@ -2472,6 +2514,8 @@ impl EngineRuntime {
                 self.p2_last_weapon = 0;
                 self.p2_last_moving = false;
                 self.p2_last_task_target = None;
+                self.p2_pinned = false;
+                self.p2_exit_frame = None;
                 let pos = self
                     .natives
                     .get_entity_coords(ped)
@@ -2540,6 +2584,31 @@ impl EngineRuntime {
         }
 
         // --- B. Player 2's vehicle ---
+        // The last car snapshot outlives the ride: after they step out of a car that is not
+        // their personal one, no more car packets come and the last one still says
+        // "occupied", which kept their puppet in the seat and the car creeping. Their own
+        // on-foot flag is the truth: their car is parked, and one of ours is left to our game.
+        let mut parked_ride: Option<VehicleState> = None;
+        let mut drop_ride = false;
+        if let (Some(rp), Some(rv)) = (remote_player, remote_vehicle) {
+            if rv.occupied && (rp.flags & FLAG_IN_VEHICLE) == 0 {
+                if rules::receiver_owned_vehicle_id(rv.net_id).is_some() {
+                    drop_ride = true;
+                } else {
+                    let mut parked = rv.clone();
+                    parked.occupied = false;
+                    parked.vel = [0.0, 0.0, 0.0];
+                    parked.speed = 0.0;
+                    parked_ride = Some(parked);
+                }
+            }
+        }
+        let remote_vehicle: Option<&VehicleState> = if drop_ride {
+            None
+        } else {
+            parked_ride.as_ref().or(remote_vehicle)
+        };
+
         // If they are sitting in one of OUR cars (they see it as a copy), use our real car
         // instead of spawning a second copy of it next to the first.
         let in_my_car: Option<Entity> = remote_vehicle
@@ -2687,8 +2756,15 @@ impl EngineRuntime {
         if p2_ok {
             if let Some(rp) = remote_player {
                 self.p2_moves += 1;
+                // The game's protagonist logic can hand Jason/Lucia back their ambient
+                // behaviour; keep telling it this ped ignores the world around it.
+                if self.p2_is_perschar && self.frames_run % 60 == 0 {
+                    self.natives.reassert_puppet_control(self.p2_ped);
+                }
                 let seat_car = in_my_car.or(if veh_ok { Some(self.p2_veh) } else { None });
                 if let (true, Some(car)) = (p2_in_veh, seat_car) {
+                    self.set_p2_pinned(false);
+                    self.p2_exit_frame = None;
                     self.p2_last_task_target = None;
                     self.p2_last_moving = false;
                     let wanted = remote_vehicle.map(|v| v.seat_index as i32).unwrap_or(-1);
@@ -2699,9 +2775,26 @@ impl EngineRuntime {
                     }
                 } else if is_valid_world_pos(rp.pos) {
                     if self.natives.is_ped_in_any_vehicle(self.p2_ped) {
-                        self.natives.task_leave_any_vehicle(self.p2_ped);
+                        // Ask once and let the exit animation play; asking every frame
+                        // restarts it. If they are still inside after ~2 s, pull them out.
+                        self.set_p2_pinned(false);
+                        match self.p2_exit_frame {
+                            None => {
+                                self.natives.task_leave_any_vehicle(self.p2_ped);
+                                self.p2_exit_frame = Some(self.frames_run);
+                            }
+                            Some(f) if self.frames_run.saturating_sub(f) > 120 => {
+                                self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                                self.natives
+                                    .set_entity_coords_no_offset(self.p2_ped, Vec3::from_arr(rp.pos));
+                                self.natives.set_entity_heading(self.p2_ped, rp.heading);
+                                self.p2_exit_frame = None;
+                            }
+                            Some(_) => {}
+                        }
                         self.p2_last_task_target = None;
                     } else {
+                        self.p2_exit_frame = None;
                         let cur = self
                             .natives
                             .get_entity_coords(self.p2_ped)
@@ -2716,6 +2809,7 @@ impl EngineRuntime {
                         let eff_speed = rp.speed.max(vel_xy);
 
                         if dist_3d > 10.0 || dz.abs() > 3.0 {
+                            self.set_p2_pinned(false);
                             self.natives.clear_ped_tasks_immediately(self.p2_ped);
                             self.natives
                                 .set_entity_coords_no_offset(self.p2_ped, Vec3::from_arr(rp.pos));
@@ -2723,6 +2817,7 @@ impl EngineRuntime {
                             self.p2_last_task_target = None;
                             self.p2_last_moving = false;
                         } else if eff_speed > 0.18 || dist_xy > 0.30 {
+                            self.set_p2_pinned(false);
                             // Continuous RAGE 9 moveBlendRatio: 1.0 = walk, 2.0 = jog, 3.0 = sprint
                             let mut blend = if (rp.flags & FLAG_SPRINTING) != 0 || eff_speed > 4.4 {
                                 3.0
@@ -2802,6 +2897,19 @@ impl EngineRuntime {
                                 self.natives.clear_ped_tasks_immediately(self.p2_ped);
                                 self.p2_last_moving = false;
                                 self.p2_last_task_target = None;
+                            }
+                            let ped_speed = self.natives.get_entity_speed(self.p2_ped);
+                            if self.p2_is_perschar {
+                                // Jason/Lucia: the game's protagonist logic gives an idle story
+                                // character its own tasks (wander, follow you). Once settled,
+                                // freeze it where Player 2 stands until they move again.
+                                if !self.p2_pinned && ped_speed < 0.6 {
+                                    self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                                    self.set_p2_pinned(true);
+                                }
+                            } else if ped_speed > 0.8 {
+                                // Something else is walking our idle puppet: stop it.
+                                self.natives.clear_ped_tasks_immediately(self.p2_ped);
                             }
                             let cur_h = self.natives.get_entity_heading(self.p2_ped);
                             let next_h = lerp_angle_rad(cur_h, rp.heading, 0.32);

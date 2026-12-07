@@ -45,7 +45,7 @@ $backupsDir   = Join-Path $Root 'backups'
 # The newest release's larp-coop-mod-pack.zip (+ GTA6-Coop-Launcher.exe) is installed on request
 # (or automatically if enabled); a backup is always made first and "Roll Back" restores it.
 # Keep LAUNCHER_EDITION equal to the release tag this launcher is published in.
-$LAUNCHER_EDITION = 'v4.1.3'
+$LAUNCHER_EDITION = 'v4.1.4'
 $BASE_RELEASE_TAG = 'v4.0.0'
 $UPDATE_REPO      = 'marcuslennander-svg/larp-gta6-coop'
 # LARP_COOP_UPDATE_API may point at another URL or a local JSON file (used for testing).

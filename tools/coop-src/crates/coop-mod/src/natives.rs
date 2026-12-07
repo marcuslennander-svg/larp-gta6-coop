@@ -573,6 +573,13 @@ impl NativeTable {
         let _ = self.call(id::CLEAR_PED_TASKS_IMMEDIATELY, &[ped.a, ped.b, 1, 1]);
     }
 
+    /// Re-applies the "ignore the world" flags of [`harden_puppet_ped`] without clearing the
+    /// ped's current task (safe to call while it is walking).
+    pub fn reassert_puppet_control(&self, ped: Entity) {
+        let _ = self.call(id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped.a, ped.b, 1]);
+        let _ = self.call(id::SET_PED_KEEP_TASK, &[ped.a, ped.b, 1]);
+    }
+
     pub fn give_weapon_loadout_by_idx(&self, ped: Entity, idx: usize) {
         let (_, name) = coop_proto::hash::WEAPON_LOADOUTS
             .get(idx)

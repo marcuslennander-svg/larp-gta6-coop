@@ -8,6 +8,8 @@ const MAX_EXTRAPOLATION_MS: f64 = 150.0;
 const CLOCK_RESET_MS: f64 = 1500.0;
 /// After this many "very old" packets in a row we assume the sender's seq restarted.
 const STALE_RESET_COUNT: u32 = 20;
+/// A moving car keeps its momentum: carry it further through a late packet than a person on foot.
+const MAX_VEHICLE_EXTRAPOLATION_MS: f64 = 300.0;
 /// Positions further apart than this between two snapshots are a teleport, not movement.
 const MAX_VELOCITY_JUMP_M: f32 = 30.0;
 /// Gaps between snapshots longer than this don't count towards the learned send rate.
@@ -23,6 +25,10 @@ pub trait Snapshot: Clone {
     fn set_vel(&mut self, vel: [f32; 3]);
     /// Moves the snapshot forward in time by `dt` seconds using `vel`.
     fn extrapolate(&mut self, vel: [f32; 3], dt: f32);
+    /// How long to keep extrapolating when the next snapshot is late.
+    fn max_extrapolation_ms() -> f64 {
+        MAX_EXTRAPOLATION_MS
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -267,9 +273,17 @@ impl<T: Snapshot> PlayoutBuffer<T> {
                 } else {
                     ((playout_sender - ta) / span) as f32
                 };
-                let mut out = T::blend(&a.state, &b.state, t.clamp(0.0, 1.0));
+                let t = t.clamp(0.0, 1.0);
+                let mut out = T::blend(&a.state, &b.state, t);
                 if let Some(v) = measured_velocity(a, b) {
-                    out.set_vel(v);
+                    // The speed at each snapshot is the average of the segments on both sides,
+                    // so speed changes ramp across a segment instead of stepping at every
+                    // snapshot (a car's velocity is set from this every frame).
+                    let before = if i > 0 { measured_velocity(&self.samples[i - 1], a) } else { None };
+                    let after = self.samples.get(i + 2).and_then(|c| measured_velocity(b, c));
+                    let va = before.map(|p| lerp_vec3(p, v, 0.5)).unwrap_or(v);
+                    let vb = after.map(|n| lerp_vec3(v, n, 0.5)).unwrap_or(v);
+                    out.set_vel(lerp_vec3(va, vb, t));
                 }
                 self.interpolated += 1;
                 return Some(out);
@@ -279,11 +293,14 @@ impl<T: Snapshot> PlayoutBuffer<T> {
         // Ran past the newest snapshot: keep moving briefly, then hold.
         let a = &self.samples[len - 2];
         let b = &self.samples[len - 1];
-        let over_ms = (playout_sender - b.sender_ms as f64).min(MAX_EXTRAPOLATION_MS);
+        let late_ms = playout_sender - b.sender_ms as f64;
+        let over_ms = late_ms.min(T::max_extrapolation_ms());
         let mut out = b.state.clone();
         if let Some(v) = measured_velocity(a, b) {
-            out.set_vel(v);
             out.extrapolate(v, (over_ms / 1000.0) as f32);
+            // Once we stop extrapolating the position holds, so the velocity must too: a
+            // car told to keep going while held in place shudders back and forth.
+            out.set_vel(if late_ms > over_ms { [0.0, 0.0, 0.0] } else { v });
         }
         self.extrapolated += 1;
         Some(out)
@@ -352,6 +369,9 @@ impl Snapshot for VehicleState {
                 self.pos[i] += vel[i] * dt;
             }
         }
+    }
+    fn max_extrapolation_ms() -> f64 {
+        MAX_VEHICLE_EXTRAPOLATION_MS
     }
 }
 
@@ -446,6 +466,34 @@ mod tests {
         // Samples are ordered by sender time, so the late seq 101 sits between 100 and 102.
         let s = jb.sample(1030 + jb.effective_delay_ms()).unwrap();
         assert!((s.pos[0] - 15.0).abs() < 0.05, "x={}", s.pos[0]);
+    }
+
+    #[test]
+    fn velocity_ramps_across_snapshots_instead_of_stepping() {
+        // Accelerating 1 m/s every 50 ms snapshot: x = 0, 1, 3, 6, 10 (segment speeds 20, 40, 60, 80).
+        let mut jb = JitterBuffer::new(20);
+        for (i, x) in [0.0f32, 1.0, 3.0, 6.0, 10.0].iter().enumerate() {
+            let tick = i as u32 * 50;
+            jb.push(1000 + tick as u64, mk_state(i as u32, tick, *x, 0.0));
+        }
+        let delay = jb.effective_delay_ms();
+        // Just before and just after the snapshot at tick 100 (between segments 40 and 60 m/s).
+        let v_before = jb.sample(1000 + 99 + delay).unwrap().vel[0];
+        let v_after = jb.sample(1000 + 101 + delay).unwrap().vel[0];
+        assert!((v_before - v_after).abs() < 2.0, "before={} after={}", v_before, v_after);
+        assert!((v_before - 50.0).abs() < 2.0, "speed at the snapshot={}", v_before);
+    }
+
+    #[test]
+    fn held_position_after_long_gap_has_no_velocity() {
+        let mut jb = JitterBuffer::new(20);
+        jb.push(1000, mk_state(1, 0, 0.0, 0.0));
+        jb.push(1050, mk_state(2, 50, 1.0, 0.0));
+        let delay = jb.effective_delay_ms();
+        let moving = jb.sample(1000 + 100 + delay).unwrap();
+        assert!(moving.vel[0] > 10.0, "still extrapolating: vel={}", moving.vel[0]);
+        let held = jb.sample(1000 + 2000 + delay).unwrap();
+        assert_eq!(held.vel, [0.0, 0.0, 0.0]);
     }
 
     #[test]
