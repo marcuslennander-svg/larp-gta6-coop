@@ -14,6 +14,11 @@ const EMBED_CLONE_SAVE_PS1: &str = include_str!("../../../../../bin/clone-save.p
 const EMBED_CLEANUP_PS1: &str = include_str!("../../../../../bin/cleanup-larp-folder.ps1");
 const EMBED_PACK_PS1: &str = include_str!("../../../../../bin/build-release-packs.ps1");
 const EMBED_MOD_SOURCE_INI: &str = include_str!("../../../../../mod-source.ini");
+// Theme art the launcher script loads from bin\assets (it falls back to text when missing).
+const EMBED_ASSETS: &[(&str, &[u8])] = &[
+    ("vice-logo.png", include_bytes!("../../../../../bin/assets/vice-logo.png")),
+    ("vice-duo.png", include_bytes!("../../../../../bin/assets/vice-duo.png")),
+];
 
 #[link(name = "user32")]
 extern "system" {
@@ -72,14 +77,15 @@ fn bootstrap_workspace(root: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(&logs_dir)
         .map_err(|e| format!("Failed to create {}: {}", logs_dir.display(), e))?;
 
-    let embedded_stamp = format!(
-        "{:016x}",
-        fnv1a_64(&[
-            EMBED_LAUNCHER_PS1.as_bytes(),
-            EMBED_LAUNCH_COOP_PS1.as_bytes(),
-            EMBED_CLONE_SAVE_PS1.as_bytes(),
-        ])
-    );
+    let mut stamp_parts: Vec<&[u8]> = vec![
+        EMBED_LAUNCHER_PS1.as_bytes(),
+        EMBED_LAUNCH_COOP_PS1.as_bytes(),
+        EMBED_CLONE_SAVE_PS1.as_bytes(),
+    ];
+    for (_, bytes) in EMBED_ASSETS {
+        stamp_parts.push(*bytes);
+    }
+    let embedded_stamp = format!("{:016x}", fnv1a_64(&stamp_parts));
     let stamp_path = bin_dir.join(".launcher-embedded-stamp");
     let prev_stamp = fs::read_to_string(&stamp_path).unwrap_or_default();
     let exe_upgraded = prev_stamp.trim() != embedded_stamp;
@@ -97,6 +103,15 @@ fn bootstrap_workspace(root: &Path) -> Result<PathBuf, String> {
         if !dst.exists() || exe_upgraded {
             fs::write(&dst, content)
                 .map_err(|e| format!("Failed to write {}: {}", dst.display(), e))?;
+        }
+    }
+    // Theme art: a missing picture only costs the look, so failures here are not fatal.
+    let assets_dir = bin_dir.join("assets");
+    let _ = fs::create_dir_all(&assets_dir);
+    for (name, bytes) in EMBED_ASSETS {
+        let dst = assets_dir.join(name);
+        if !dst.exists() || exe_upgraded {
+            let _ = fs::write(&dst, bytes);
         }
     }
     if exe_upgraded {

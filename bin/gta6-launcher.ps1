@@ -45,7 +45,7 @@ $backupsDir   = Join-Path $Root 'backups'
 # The newest release's larp-coop-mod-pack.zip (+ GTA6-Coop-Launcher.exe) is installed on request
 # (or automatically if enabled); a backup is always made first and "Roll Back" restores it.
 # Keep LAUNCHER_EDITION equal to the release tag this launcher is published in.
-$LAUNCHER_EDITION = 'v4.1.1'
+$LAUNCHER_EDITION = 'v4.1.2'
 $BASE_RELEASE_TAG = 'v4.0.0'
 $UPDATE_REPO      = 'marcuslennander-svg/larp-gta6-coop'
 # LARP_COOP_UPDATE_API may point at another URL or a local JSON file (used for testing).
@@ -157,23 +157,24 @@ $onValues    = @('on', 'true', '1', 'yes')
 # Modern dark layout: sidebar navigation + pages of rounded cards, owner-drawn buttons,
 # toggle switches and mode tiles. Every control keeps the variable name the logic below uses.
 function New-Rgb([int]$r, [int]$g, [int]$b) { [System.Drawing.Color]::FromArgb($r, $g, $b) }
-$colBg       = New-Rgb 13 14 20       # window / page background
-$colSide     = New-Rgb 9 10 15        # sidebar
-$colCard     = New-Rgb 22 24 34       # card surface
-$colCardEdge = New-Rgb 34 37 52       # card outline
-$colHeader   = New-Rgb 255 61 139     # accent (pink)
-$colAccent2  = New-Rgb 255 140 66     # accent (sunset orange)
-$colCyan     = New-Rgb 70 200 240
-$colGreen    = New-Rgb 43 209 126
-$colAmber    = New-Rgb 255 181 71
-$colRed      = New-Rgb 255 93 108
-$colBtn      = New-Rgb 38 42 58
-$colBtnLive  = New-Rgb 26 58 74
-$colInput    = New-Rgb 15 17 25
-$colInputEdge = New-Rgb 44 49 68
-$colText     = New-Rgb 236 239 246
-$colMuted    = New-Rgb 140 147 168
-$colDisabled = New-Rgb 30 33 45
+# Vice City night: deep purple, sunset pink -> orange, neon teal.
+$colBg       = New-Rgb 18 10 32       # window / page background
+$colSide     = New-Rgb 12 7 22        # sidebar
+$colCard     = New-Rgb 30 19 50       # card surface
+$colCardEdge = New-Rgb 56 36 88       # card outline
+$colHeader   = New-Rgb 255 61 154     # accent (Vice pink)
+$colAccent2  = New-Rgb 255 150 64     # accent (sunset orange)
+$colCyan     = New-Rgb 46 226 214     # neon teal
+$colGreen    = New-Rgb 52 222 140
+$colAmber    = New-Rgb 255 190 80
+$colRed      = New-Rgb 255 92 120
+$colBtn      = New-Rgb 48 32 76
+$colBtnLive  = New-Rgb 22 66 80
+$colInput    = New-Rgb 17 10 30
+$colInputEdge = New-Rgb 70 46 106
+$colText     = New-Rgb 250 242 255
+$colMuted    = New-Rgb 172 156 200
+$colDisabled = New-Rgb 36 25 56
 
 function New-UiFont([string[]]$Names, [float]$Size, [System.Drawing.FontStyle]$Style = [System.Drawing.FontStyle]::Regular) {
     $have = [System.Drawing.FontFamily]::Families | ForEach-Object { $_.Name }
@@ -230,6 +231,26 @@ $script:txtCenter = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, Ver
 $script:txtLeft   = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, EndEllipsis'
 $script:txtWrap   = [System.Windows.Forms.TextFormatFlags]'Left, Top, WordBreak'
 $script:txtRaw    = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, EndEllipsis, NoPrefix'
+
+# Theme art in bin\assets (written there by GTA6-Coop-Launcher.exe). Missing files just mean
+# the launcher draws text instead. Loaded into memory so the files are never locked.
+function Get-UiImage([string]$name, [int]$w = 0, [int]$h = 0) {
+    $path = Join-Path (Join-Path $binDir 'assets') $name
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $ms = New-Object System.IO.MemoryStream(, [System.IO.File]::ReadAllBytes($path))
+        $src = [System.Drawing.Image]::FromStream($ms)
+        if ($w -le 0 -or $h -le 0) { $w = $src.Width; $h = $src.Height }
+        $out = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        $g = [System.Drawing.Graphics]::FromImage($out)
+        $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'; $g.CompositingQuality = 'HighQuality'
+        $g.DrawImage($src, 0, 0, $w, $h)
+        $g.Dispose(); $src.Dispose(); $ms.Dispose()
+        $out
+    } catch { $null }
+}
+$imgLogo = Get-UiImage 'vice-logo.png' 168 128
+$imgDuo  = Get-UiImage 'vice-duo.png' 306 320
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'GTA VI Co-op Launcher'
@@ -331,7 +352,15 @@ $script:paintButton = {
     param($s, $e)
     $g = $e.Graphics
     $g.SmoothingMode = 'AntiAlias'
-    $g.Clear((Get-Surface $s.Parent))
+    if ($s.Parent -and $s.Parent.Tag -is [hashtable] -and $s.Parent.Tag.PaintBg) {
+        # button sits on a painted backdrop (the Play banner): draw that piece behind the corners
+        $state = $g.Save()
+        $g.TranslateTransform(-$s.Left, -$s.Top)
+        & $s.Parent.Tag.PaintBg $s.Parent $g
+        $g.Restore($state)
+    } else {
+        $g.Clear((Get-Surface $s.Parent))
+    }
     $st = $s.Tag
     $rf = New-Object System.Drawing.RectangleF(0, 0, $s.Width, $s.Height)
     $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) $st.Radius
@@ -450,6 +479,7 @@ function New-Drop([System.Windows.Forms.Control]$parent, [int]$x, [int]$y, [int]
     $hp = New-InputHost $parent $x $y $w
     $cb = if ('CoopUi.DarkCombo' -as [type]) { New-Object CoopUi.DarkCombo } else { New-Object System.Windows.Forms.ComboBox }
     $cb.Add_HandleCreated({ Set-DarkTheme $this 'DarkMode_CFD' })
+    if ($cb.GetType().FullName -eq 'CoopUi.DarkCombo') { $cb.Fill = $colInput; $cb.Arrow = $colMuted }
     $cb.DropDownStyle = 'DropDownList'
     $cb.FlatStyle = 'Flat'
     $cb.DrawMode = 'OwnerDrawFixed'
@@ -530,7 +560,7 @@ $script:paintTile = {
     $g.Clear((Get-Surface $s.Parent))
     $rf = New-Object System.Drawing.RectangleF(0, 0, $s.Width, $s.Height)
     $path = New-RoundPath 1 1 ($s.Width - 2.5) ($s.Height - 2.5) 14
-    $surface = if ($s.Checked) { New-Rgb 30 26 40 } elseif ($s.Tag.Hover) { Get-Shade $colCard 6 } else { $colCard }
+    $surface = if ($s.Checked) { New-Rgb 48 24 70 } elseif ($s.Tag.Hover) { Get-Shade $colCard 6 } else { $colCard }
     $fill = New-Object System.Drawing.SolidBrush($surface)
     $g.FillPath($fill, $path)
     if ($s.Checked) {
@@ -583,11 +613,20 @@ $side.Add_Paint({
     $g = $e.Graphics
     $g.SmoothingMode = 'AntiAlias'
     $g.TextRenderingHint = 'ClearTypeGridFit'
-    [System.Windows.Forms.TextRenderer]::DrawText($g, 'GTA VI', $fontBrand, (New-Object System.Drawing.Point(22, 24)), $colText)
-    [System.Windows.Forms.TextRenderer]::DrawText($g, 'C O - O P   L A U N C H E R', $fontTiny, (New-Object System.Drawing.Point(25, 62)), $colMuted)
-    $bar = Get-AccentBrush (New-Object System.Drawing.RectangleF(25, 84, 64, 3))
-    $g.FillRectangle($bar, 25, 84, 64, 3); $bar.Dispose()
-    $sep = New-Object System.Drawing.Pen((New-Rgb 26 28 38), 1)
+    # sunset glow rising from the bottom of the sidebar
+    $glowRect = New-Object System.Drawing.Rectangle(0, ($s.Height - 260), $s.Width, 260)
+    $glow = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle(0, ($glowRect.Y - 1), $s.Width, ($glowRect.Height + 3))), [System.Drawing.Color]::FromArgb(0, 255, 61, 154), [System.Drawing.Color]::FromArgb(46, 255, 110, 90), [System.Drawing.Drawing2D.LinearGradientMode]::Vertical)
+    $g.FillRectangle($glow, $glowRect); $glow.Dispose()
+    if ($imgLogo) {
+        $g.DrawImageUnscaled($imgLogo, [int](($s.Width - $imgLogo.Width) / 2), 18)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, 'C O - O P   L A U N C H E R', $fontTiny, (New-Object System.Drawing.Rectangle(0, 150, $s.Width, 16)), $colMuted, $script:txtCenter)
+    } else {
+        [System.Windows.Forms.TextRenderer]::DrawText($g, 'GTA VI', $fontBrand, (New-Object System.Drawing.Point(22, 24)), $colText)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, 'C O - O P   L A U N C H E R', $fontTiny, (New-Object System.Drawing.Point(25, 62)), $colMuted)
+        $bar = Get-AccentBrush (New-Object System.Drawing.RectangleF(25, 84, 64, 3))
+        $g.FillRectangle($bar, 25, 84, 64, 3); $bar.Dispose()
+    }
+    $sep = New-Object System.Drawing.Pen((New-Rgb 42 26 66), 1)
     $g.DrawLine($sep, ($s.Width - 1), 0, ($s.Width - 1), $s.Height); $sep.Dispose()
 })
 $form.Controls.Add($side)
@@ -602,7 +641,7 @@ $script:paintNav = {
     $active = ($script:curPage -eq $s.Tag.Key)
     if ($active -or $s.Tag.Hover) {
         $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) 10
-        $br = New-Object System.Drawing.SolidBrush($(if ($active) { New-Rgb 28 30 43 } else { New-Rgb 19 21 30 }))
+        $br = New-Object System.Drawing.SolidBrush($(if ($active) { New-Rgb 44 26 72 } else { New-Rgb 28 17 46 }))
         $g.FillPath($br, $path); $br.Dispose(); $path.Dispose()
     }
     if ($active) {
@@ -636,11 +675,11 @@ function New-NavItem([string]$key, [string]$icon, [string]$text, [int]$y) {
     $script:navItems += $n
     $n
 }
-$navPlay    = New-NavItem 'play'    ([string][char]0xE768) 'Play'               112
-$navCoop    = New-NavItem 'coop'    ([string][char]0xE716) 'Co-op'              160
-$navLive    = New-NavItem 'live'    ([string][char]0xE7F4) 'Live session'       208
-$navInstall = New-NavItem 'install' ([string][char]0xE896) 'Install && game'    256
-$navUpdates = New-NavItem 'updates' ([string][char]0xE895) 'Updates && debug'   304
+$navPlay    = New-NavItem 'play'    ([string][char]0xE768) 'Play'               180
+$navCoop    = New-NavItem 'coop'    ([string][char]0xE716) 'Co-op'              228
+$navLive    = New-NavItem 'live'    ([string][char]0xE7F4) 'Live session'       276
+$navInstall = New-NavItem 'install' ([string][char]0xE896) 'Install && game'    324
+$navUpdates = New-NavItem 'updates' ([string][char]0xE895) 'Updates && debug'   372
 
 # Profile chip at the bottom of the sidebar (reads $lblHeaderPlayer, which the logic keeps current)
 $lblHeaderPlayer = New-Object System.Windows.Forms.Label
@@ -655,14 +694,14 @@ $side.Controls.Add($lblGpu)
 $chip = New-Object System.Windows.Forms.Panel
 $chip.Location = New-Object System.Drawing.Point(14, 640)
 $chip.Size = New-Object System.Drawing.Size(($sideW - 28), 100)
-$chip.BackColor = $colSide
+$chip.BackColor = [System.Drawing.Color]::Transparent
 Set-DoubleBuffered $chip
 $chip.Add_Paint({
     param($s, $e)
     $g = $e.Graphics
     $g.SmoothingMode = 'AntiAlias'
     $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) 58 12
-    $br = New-Object System.Drawing.SolidBrush((New-Rgb 19 21 30))
+    $br = New-Object System.Drawing.SolidBrush((New-Rgb 28 17 46))
     $g.FillPath($br, $path); $br.Dispose(); $path.Dispose()
     $name = ($lblHeaderPlayer.Text -replace '^Player:\s*', '')
     $initial = if ($name) { $name.Substring(0, 1).ToUpper() } else { '?' }
@@ -786,44 +825,90 @@ $cardW = $contentW
 $half = [int](($cardW - 16) / 2)
 
 # --- PLAY ----------------------------------------------------------------------------------
-$rbCoop = New-ModeTile $pgPlay 'Online Co-op' 'Separate data-coop\ save, live name HUD over your friend and the F5 co-op menu.' 0 0 $half 104
-$rbSp   = New-ModeTile $pgPlay 'Singleplayer' 'Your normal data\ playthrough. The co-op mod stays completely switched off.' ($half + 16) 0 $half 104
-$lastMode = Get-Val $stCfg 'mode' 'coop'
-if ($lastMode -eq 'sp') { $rbSp.Checked = $true } else { $rbCoop.Checked = $true }
+# Vice City banner: sunset sky, striped retro sun, Jason & Lucia, welcome text and PLAY.
+$heroH = 250
+$script:paintHeroBg = {
+    param($s, $g)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($colBg)
+    $w = $s.Width; $h = $s.Height
+    $clip = New-RoundPath 0.5 0.5 ($w - 1.5) ($h - 1.5) 16
+    $state = $g.Save()
+    $g.SetClip($clip, [System.Drawing.Drawing2D.CombineMode]::Intersect)
+    $sky = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle(0, -1, $w, ($h + 3))), $colBg, $colBg, [System.Drawing.Drawing2D.LinearGradientMode]::Vertical)
+    $blend = New-Object System.Drawing.Drawing2D.ColorBlend(4)
+    $blend.Colors = [System.Drawing.Color[]]@((New-Rgb 28 11 58), (New-Rgb 88 24 116), (New-Rgb 214 54 130), (New-Rgb 255 146 86))
+    $blend.Positions = [single[]]@(0, 0.42, 0.8, 1)
+    $sky.InterpolationColors = $blend
+    $g.FillRectangle($sky, 0, 0, $w, $h)
+    # retro sun, cut by sky-coloured stripes in its lower half
+    $sd = 236; $sx = $w - 318; $sy = 30
+    $sunRect = New-Object System.Drawing.Rectangle($sx, $sy, $sd, $sd)
+    $sun = New-Object System.Drawing.Drawing2D.LinearGradientBrush($sunRect, (New-Rgb 255 232 128), (New-Rgb 255 64 150), [System.Drawing.Drawing2D.LinearGradientMode]::Vertical)
+    $g.FillEllipse($sun, $sunRect); $sun.Dispose()
+    for ($i = 0; $i -lt 6; $i++) {
+        $yy = $sy + 112 + $i * 19
+        $g.FillRectangle($sky, ($sx - 2), $yy, ($sd + 4), (3 + $i))
+    }
+    $sky.Dispose()
+    # neon horizon
+    $hz = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(150, 46, 226, 214), 2)
+    $g.DrawLine($hz, 0, ($h - 46), $w, ($h - 46)); $hz.Dispose()
+    if ($imgDuo) { $g.DrawImageUnscaled($imgDuo, ($w - $imgDuo.Width - 10), 6) }
+    # darken the left side so the text stays readable
+    $fadeRect = New-Object System.Drawing.Rectangle(0, 0, [int]($w * 0.66), $h)
+    $fadeBrushRect = New-Object System.Drawing.Rectangle(-1, 0, ($fadeRect.Width + 4), $h)   # wider than the fill: no wrap-around seam
+    $fade = New-Object System.Drawing.Drawing2D.LinearGradientBrush($fadeBrushRect, [System.Drawing.Color]::FromArgb(190, 18, 8, 36), [System.Drawing.Color]::FromArgb(0, 18, 8, 36), [System.Drawing.Drawing2D.LinearGradientMode]::Horizontal)
+    $g.FillRectangle($fade, $fadeRect); $fade.Dispose()
+    $g.Restore($state)
+    $edge = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70, 255, 140, 200), 1)
+    $g.DrawPath($edge, $clip); $edge.Dispose(); $clip.Dispose()
+}
+$script:paintHero = {
+    param($s, $e)
+    $g = $e.Graphics
+    & $script:paintHeroBg $s $g
+    $name = ($lblHeaderPlayer.Text -replace '^Player:\s*', '')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'V I C E   C I T Y   ·   L E O N I D A', $fontTiny, (New-Object System.Drawing.Rectangle(30, 26, 420, 16)), $colCyan, $script:txtRaw)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, "Welcome back, $name", $fontTitle, (New-Object System.Drawing.Rectangle(28, 44, 440, 40)), [System.Drawing.Color]::White, $script:txtRaw)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Two players, one Vice City. The host keeps the story, the friend jumps in.', $fontMain, (New-Object System.Drawing.Rectangle(30, 88, 400, 40)), (New-Rgb 242 222 250), ($script:txtWrap -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'F5  co-op menu        F9  network panel        ' + $LAUNCHER_EDITION, $fontSmall, (New-Object System.Drawing.Rectangle(30, ($s.Height - 34), 440, 20)), (New-Rgb 255 226 236), $script:txtRaw)
+}
+$cHero = New-Object System.Windows.Forms.Panel
+$cHero.Location = New-Object System.Drawing.Point(0, 0)
+$cHero.Size = New-Object System.Drawing.Size($cardW, $heroH)
+$cHero.BackColor = $colBg
+$cHero.Tag = @{ Surface = $colBg; PaintBg = $script:paintHeroBg }
+Set-DoubleBuffered $cHero
+$cHero.Add_Paint($script:paintHero)
+$pgPlay.Controls.Add($cHero)
+$lblHeaderPlayer.Add_TextChanged({ $cHero.Invalidate($true) })
 
-$cPlay = New-Card $pgPlay 0 120 ($cardW - 300) 172 'Launch options'
-Add-Field $cPlay 'CONSOLE PROFILE' 20 52 220 | Out-Null
-$cbConsole = New-Drop $cPlay 20 72 230 @('Xbox Series X', 'Xbox Series S (Low VRAM)') $(if ((Get-Val $stCfg 'console' 'x') -eq 's') { 1 } else { 0 })
-Add-Field $cPlay 'FPS CAP' 270 52 120 | Out-Null
-$fpsMap = @('30', '40', '60')
-$fpsCur = Get-Val $opt 'frame_rate' '60'
-$fpsIdx = [Array]::IndexOf($fpsMap, $fpsCur); if ($fpsIdx -lt 0) { $fpsIdx = 2 }
-$cbFps = New-Drop $cPlay 270 72 140 @('30 fps', '40 fps', '60 fps') $fpsIdx
-$lblPlayHint = Add-Lbl $cPlay 'Co-op uses its own save folder - your singleplayer progress is never touched.' 20 124 ($cardW - 340) $colMuted
-$lblPlayHint.Font = $fontSmall
-
-$cGo = New-Card $pgPlay ($cardW - 284) 120 284 172 ''
-$btnPlay = New-StyledBtn $cGo 'PLAY' 20 20 244 82 $colGreen ([System.Drawing.Color]::White)
+$btnPlay = New-StyledBtn $cHero 'PLAY' 30 134 210 66 $colGreen ([System.Drawing.Color]::White)
 $btnPlay.Font = $fontPlay
 $btnPlay.Tag.Radius = 14
 $btnPlay.Tag.Sub = 'Start the selected profile'
 # Fail-safe: same profile, co-op mod switched off (for when the mod crashes or breaks the screen).
-$btnSafe = New-StyledBtn $cGo 'Safe start  (mod off)' 20 114 244 38 ([System.Drawing.Color]::FromArgb(70, 52, 22)) $colAmber
+$btnSafe = New-StyledBtn $cHero 'Safe start  (mod off)' 254 148 178 38 ([System.Drawing.Color]::FromArgb(64, 30, 74)) $colAmber
 $btnSafe.Font = $fontBold
 
-$cTips = New-Card $pgPlay 0 308 $cardW 112 'In game'
-$tipW = [int](($cardW - 40) / 3)
-$tipItems = @(
-    @('F5', 'Co-op menu: invite, connect, teleport'),
-    @('F9', 'Network panel: ping, delay, Player 2'),
-    @("$LAUNCHER_EDITION", 'Both players need the same version')
-)
-for ($i = 0; $i -lt 3; $i++) {
-    $k = Add-Lbl $cTips $tipItems[$i][0] (20 + $i * $tipW) 50 ($tipW - 10) $colHeader
-    $k.Font = $fontSec
-    $d = Add-Lbl $cTips $tipItems[$i][1] (20 + $i * $tipW) 74 ($tipW - 10) $colMuted
-    $d.Font = $fontSmall
-}
+$rowY = $heroH + 16
+$rowH = 420 - $rowY
+$tileW = 210
+$rbCoop = New-ModeTile $pgPlay 'Online Co-op' 'Separate data-coop\ save, live name HUD over your friend and the F5 co-op menu.' 0 $rowY $tileW $rowH
+$rbSp   = New-ModeTile $pgPlay 'Singleplayer' 'Your normal data\ playthrough. The co-op mod stays completely switched off.' ($tileW + 16) $rowY $tileW $rowH
+$lastMode = Get-Val $stCfg 'mode' 'coop'
+if ($lastMode -eq 'sp') { $rbSp.Checked = $true } else { $rbCoop.Checked = $true }
+
+$optX = 2 * ($tileW + 16)
+$cPlay = New-Card $pgPlay $optX $rowY ($cardW - $optX) $rowH ''
+Add-Field $cPlay 'CONSOLE PROFILE' 20 16 220 | Out-Null
+$cbConsole = New-Drop $cPlay 20 36 ($cardW - $optX - 40) @('Xbox Series X', 'Xbox Series S (Low VRAM)') $(if ((Get-Val $stCfg 'console' 'x') -eq 's') { 1 } else { 0 })
+Add-Field $cPlay 'FPS CAP' 20 80 120 | Out-Null
+$fpsMap = @('30', '40', '60')
+$fpsCur = Get-Val $opt 'frame_rate' '60'
+$fpsIdx = [Array]::IndexOf($fpsMap, $fpsCur); if ($fpsIdx -lt 0) { $fpsIdx = 2 }
+$cbFps = New-Drop $cPlay 20 100 ($cardW - $optX - 40) @('30 fps', '40 fps', '60 fps') $fpsIdx
 
 # --- CO-OP ---------------------------------------------------------------------------------
 $cCoop = New-Card $pgCoop 0 0 $cardW 124 'Identity' 'Shown in the HUD, the F5 menu and as your host-save id'
@@ -964,7 +1049,7 @@ $tbLog.Multiline = $true
 $tbLog.ReadOnly = $true
 $tbLog.ScrollBars = 'None'   # the mouse wheel still scrolls; the newest line is always shown
 $tbLog.BackColor = $colCard
-$tbLog.ForeColor = New-Rgb 176 214 204
+$tbLog.ForeColor = New-Rgb 196 236 228
 $tbLog.Font = $fontMono
 $tbLog.BorderStyle = 'None'
 $tbLog.Add_HandleCreated({ Set-DarkTheme $this })
