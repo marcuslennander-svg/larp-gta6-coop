@@ -1,4 +1,4 @@
-use crate::natives::{id, Entity, NativeContext, NativeTable, Vec3};
+use crate::natives::{id, Entity, NativeContext, NativeTable, Vec3, WCT_AIM, WCT_FIRE};
 use crate::overlay::{self, MenuCommand, WardrobeMenuItem};
 use crate::profile::{self, LocalCoopProfile};
 use crate::spawner::{AsyncSpawnJob, SpawnContext, SpawnKind, SpawnOutcome};
@@ -12,10 +12,10 @@ use coop_proto::hash::{
 use coop_proto::jitter::lerp_angle_rad;
 use coop_proto::packet::{
     OutfitSync, Packet, PeerSaveRestore, PlayerState, ProfileSync, VehicleState,
-    FLAG_IN_VEHICLE, FLAG_ON_FOOT, FLAG_SPRINTING, SEAT_NONE,
-    VEH_FLAG_ENGINE_ON, VEH_FLAG_PERSONAL,
+    FLAG_AIMING, FLAG_CROUCHING, FLAG_DEAD, FLAG_FALLING, FLAG_FIRING, FLAG_IN_VEHICLE,
+    FLAG_JUMPING, FLAG_ON_FOOT, FLAG_RAGDOLL, FLAG_SPRINTING, SEAT_NONE,
 };
-use coop_proto::sync::{self as rules, Debounce, VEH_ID_FIRST, VEH_ID_RECEIVER_OWNED};
+use coop_proto::sync::{self as rules, Debounce};
 use std::f32::consts::{PI, TAU};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -36,8 +36,8 @@ const CHAR_LOCK_RETRY_FRAMES: u64 = 300;
 const RESTORE_WAIT_FRAMES: u64 = 150;
 /// Joiner snaps its clock to the host's when they differ by more than this (game seconds).
 const CLOCK_TOLERANCE_SECS: i32 = 20;
-/// Most of our own vehicles we keep ids for (oldest dropped first).
-const MAX_MY_VEH_IDS: usize = 32;
+/// JOAAT("weapon_unarmed") — unarmed fists should turn-to-face instead of firing `CTaskGun`.
+const WEAPON_UNARMED: u32 = 0xA271_9263;
 
 static TICKING: AtomicBool = AtomicBool::new(false);
 static ORIG_PLAYER_PED_ID: AtomicUsize = AtomicUsize::new(0);
@@ -58,6 +58,13 @@ pub struct SharedBridge {
     pub local_model_key: u64,
     pub local_char_hash: u32,
     pub local_weapon_hash: u32,
+    pub local_health: u16,
+    pub local_max_health: u16,
+    pub local_flags: u32,
+    pub local_aim_target: [f32; 3],
+    pub local_shot_seq: u16,
+    pub local_veh_net_id: u32,
+    pub local_seat_index: i8,
     pub local_in_vehicle: bool,
     pub local_vehicle: Option<VehicleState>,
     pub local_clock: (u8, u8, u8),
@@ -119,6 +126,13 @@ impl SharedBridge {
             local_model_key: 0,
             local_char_hash: 0,
             local_weapon_hash: 0,
+            local_health: 200,
+            local_max_health: 200,
+            local_flags: FLAG_ON_FOOT,
+            local_aim_target: [0.0, 0.0, 0.0],
+            local_shot_seq: 0,
+            local_veh_net_id: 0,
+            local_seat_index: SEAT_NONE,
             local_in_vehicle: false,
             local_vehicle: None,
             local_clock: (12, 0, 0),
@@ -270,8 +284,9 @@ struct EngineRuntime {
     // Local Player 1 state
     prev_local_pos: Option<[f32; 3]>,
     prev_local_time: Option<Instant>,
-    prev_local_veh_heading: Option<f32>,
     smooth_local_vel: [f32; 3],
+    local_was_shooting: bool,
+    local_shot_seq: u16,
     local_char_hash: u32,
     saved_story_ped: Entity,
     borrowed_npc_ped: Entity,
@@ -297,10 +312,6 @@ struct EngineRuntime {
     restore_settled: bool,
     char_lock_last_frame: Option<u64>,
 
-    // Ids for our own vehicles, so the other player can say "I'm in YOUR car".
-    my_veh_ids: Vec<(Entity, u32)>,
-    next_my_veh_id: u32,
-
     // Remote Player 2 state
     p2_ped: Entity,
     p2_ped_model_key: u64,
@@ -312,6 +323,8 @@ struct EngineRuntime {
     /// (story char, frame): that protagonist isn't unlocked in our save; don't re-check
     /// every frame.
     p2_perschar_unavail: Option<(u32, u64)>,
+    /// Active persistent protagonist locked down for Player 2 (must be unlocked on switch/disconnect).
+    p2_locked_perschar: Option<(u32, Entity)>,
     p2_rebuilds: u64,
     p2_moves: u64,
     p2_is_perschar: bool,
@@ -327,18 +340,14 @@ struct EngineRuntime {
     p2_last_blend: f32,
     p2_same_char_notified: bool,
     p2_last_weapon: u32,
+    p2_last_crouched: bool,
+    p2_last_dead: bool,
+    p2_combat_mode: u8, // 0=none, 1=aim, 2=fire
+    p2_last_combat_frame: u64,
+    p2_last_aim_target: [f32; 3],
+    p2_last_shot_seq: u16,
+    p2_last_idle_turn_frame: u64,
 
-    p2_veh: Entity,
-    p2_veh_model_key: u64,
-    /// The other player's id for the car our copy (`p2_veh`) stands for (0 = unknown).
-    p2_veh_remote_id: u32,
-    /// Id of the car the vehicle spawner is currently creating a copy of.
-    p2_veh_pending_id: u32,
-    /// Model the vehicle spawner was asked for (kept until the spawn finishes).
-    p2_veh_pending_model: u64,
-    p2_veh_blip: i32,
-    p2_veh_spawner: AsyncSpawnJob,
-    p2_veh_spawn_cooldown: u32,
     /// World sync runtime (vehicles, wanted, weather, clock, ambient traffic/peds)
     world_sync: WorldSyncRuntime,
 }
@@ -412,8 +421,9 @@ pub fn install_engine_hook(
             wardrobe_diag_for: None,
             prev_local_pos: None,
             prev_local_time: None,
-            prev_local_veh_heading: None,
             smooth_local_vel: [0.0, 0.0, 0.0],
+            local_was_shooting: false,
+            local_shot_seq: 0,
             local_char_hash: 0,
             saved_story_ped: Entity::NONE,
             borrowed_npc_ped: Entity::NONE,
@@ -432,13 +442,12 @@ pub fn install_engine_hook(
             restore_applied_for: None,
             restore_settled: false,
             char_lock_last_frame: None,
-            my_veh_ids: Vec::new(),
-            next_my_veh_id: VEH_ID_FIRST,
             p2_ped: Entity::NONE,
             p2_ped_model_key: 0,
             p2_requested_model: 0,
             p2_ident: Debounce::new(),
             p2_perschar_unavail: None,
+            p2_locked_perschar: None,
             p2_rebuilds: 0,
             p2_moves: 0,
             p2_is_perschar: false,
@@ -454,14 +463,13 @@ pub fn install_engine_hook(
             p2_last_blend: 0.0,
             p2_same_char_notified: false,
             p2_last_weapon: 0,
-            p2_veh: Entity::NONE,
-            p2_veh_model_key: 0,
-            p2_veh_remote_id: 0,
-            p2_veh_pending_id: 0,
-            p2_veh_pending_model: 0,
-            p2_veh_blip: 0,
-            p2_veh_spawner: AsyncSpawnJob::new(),
-            p2_veh_spawn_cooldown: 0,
+            p2_last_crouched: false,
+            p2_last_dead: false,
+            p2_combat_mode: 0,
+            p2_last_combat_frame: 0,
+            p2_last_aim_target: [0.0, 0.0, 0.0],
+            p2_last_shot_seq: 0,
+            p2_last_idle_turn_frame: 0,
             world_sync: WorldSyncRuntime::new(),
         };
 
@@ -662,7 +670,14 @@ impl EngineRuntime {
         let mut outbound_world_packets: Vec<Packet> = Vec::new();
         let mut outfit_dirty = false;
 
-        // 1. Read local Player 1
+        // 1. Read local Player 1 (physics velocity, health, posture, aiming, shooting)
+        let now_inst = Instant::now();
+        let frame_dt = self
+            .prev_local_time
+            .map(|t| now_inst.duration_since(t).as_secs_f32().clamp(0.004, 0.10))
+            .unwrap_or(1.0 / 60.0);
+        self.prev_local_time = Some(now_inst);
+
         let me = self.natives.player_ped_id();
         let capture_ms = crate::remote::now_ms();
         let mut has_live_player = false;
@@ -672,8 +687,11 @@ impl EngineRuntime {
         let mut local_speed = 0.0f32;
         let mut local_model_key = 0u64;
         let mut local_weapon_hash = 0u32;
+        let mut local_health: u16 = 200;
+        let mut local_max_health: u16 = 200;
+        let mut local_flags: u32 = FLAG_ON_FOOT;
+        let mut local_aim_target = [0.0f32; 3];
         let mut local_in_veh = false;
-        let mut local_veh_state: Option<VehicleState> = None;
 
         if me.is_valid() && self.natives.does_entity_exist(me) {
             if let Some(pos_v) = self.natives.get_entity_coords(me) {
@@ -683,6 +701,14 @@ impl EngineRuntime {
                 local_speed = self.natives.get_entity_speed(me);
                 local_model_key = self.natives.get_entity_model(me);
                 local_weapon_hash = self.natives.get_current_ped_weapon(me);
+                local_health = self
+                    .natives
+                    .get_entity_health(me)
+                    .clamp(0, u16::MAX as i32) as u16;
+                local_max_health = self
+                    .natives
+                    .get_entity_max_health(me)
+                    .clamp(1, u16::MAX as i32) as u16;
 
                 if self.frames_run % 60 == 1 || self.local_char_hash == 0 {
                     self.local_char_hash = wardrobe::detect_story_char(&self.natives, me);
@@ -701,19 +727,19 @@ impl EngineRuntime {
                         .set_entity_coords_no_offset(self.saved_story_ped, hidden);
                 }
 
-                let now_inst = Instant::now();
-                let dt = self
-                    .prev_local_time
-                    .map(|t| now_inst.duration_since(t).as_secs_f32().clamp(0.004, 0.12))
-                    .unwrap_or(1.0 / 60.0);
-                self.prev_local_time = Some(now_inst);
-
-                if let Some(prev) = self.prev_local_pos {
+                // Prefer true RAGE 9 physics velocity vector; fall back to smoothed finite-diff only if unavailable.
+                if let Some(sv) = self.natives.get_entity_speed_vector(me, false) {
+                    let raw = sv.to_arr();
+                    if raw[0].is_finite() && raw[1].is_finite() && raw[2].is_finite() {
+                        self.smooth_local_vel = raw;
+                        local_vel = raw;
+                    }
+                } else if let Some(prev) = self.prev_local_pos {
                     let dx = local_pos[0] - prev[0];
                     let dy = local_pos[1] - prev[1];
                     let dz = local_pos[2] - prev[2];
                     if dx * dx + dy * dy + dz * dz < 64.0 {
-                        let raw_v = [dx / dt, dy / dt, dz / dt];
+                        let raw_v = [dx / frame_dt, dy / frame_dt, dz / frame_dt];
                         for i in 0..3 {
                             self.smooth_local_vel[i] =
                                 self.smooth_local_vel[i] * 0.45 + raw_v[i] * 0.55;
@@ -726,84 +752,69 @@ impl EngineRuntime {
                 self.prev_local_pos = Some(local_pos);
 
                 local_in_veh = self.natives.is_ped_in_any_vehicle(me);
-                if local_in_veh {
-                    let veh = self.natives.get_vehicle_ped_is_using(me);
-                    if veh.is_valid() && self.natives.does_entity_exist(veh) {
-                        let vpos = self
-                            .natives
-                            .get_entity_coords(veh)
-                            .map(|v| v.to_arr())
-                            .unwrap_or(local_pos);
-                        let vhead = self.natives.get_entity_heading(veh);
-                        let vspeed = self.natives.get_entity_speed(veh);
-                        let vmodel = self.natives.get_entity_model(veh);
-                        let steer_est = self
-                            .prev_local_veh_heading
-                            .map(|ph| {
-                                let dh = (vhead - ph + PI).rem_euclid(TAU) - PI;
-                                ((dh / dt) * 0.45).clamp(-1.0, 1.0)
-                            })
-                            .unwrap_or(0.0);
-                        self.prev_local_veh_heading = Some(vhead);
-                        let mut seat: i8 = -1;
-                        for s in -1..=6 {
-                            if self.natives.get_ped_in_vehicle_seat(veh, s) == me {
-                                seat = s as i8;
-                                break;
-                            }
-                        }
-                        let net_id = self.vehicle_net_id_for(veh);
-                        let rot = self.natives.get_entity_rotation(veh).map(|r| r.to_arr()).unwrap_or([0.0, 0.0, vhead]);
-                        let vhp = self.natives.get_entity_health(veh).clamp(0, u16::MAX as i32) as u16;
-                        local_veh_state = Some(VehicleState {
-                            seq: self.frames_run as u32,
-                            tick_ms: 0,
-                            net_id,
-                            owner_is_joiner: false,
-                            lease_epoch: 1,
-                            model_key: vmodel,
-                            pos: vpos,
-                            vel: local_vel,
-                            rot,
-                            heading: vhead,
-                            speed: vspeed,
-                            steer: steer_est,
-                            seat_index: seat,
-                            occupied: true,
-                            veh_flags: VEH_FLAG_ENGINE_ON,
-                            health: vhp,
-                        });
-                    }
+                let is_dead =
+                    self.natives.is_ped_dead_or_dying(me) || self.natives.is_player_dead();
+                let is_shooting = !is_dead && self.natives.is_ped_shooting(me);
+                let is_aiming = !is_dead
+                    && (is_shooting
+                        || self.natives.is_player_free_aiming()
+                        || self.natives.is_player_targetting_anything()
+                        || self.natives.is_ped_using_gun_task(me));
+                let is_crouching = !is_dead && !local_in_veh && self.natives.is_ped_crouched(me);
+                let is_jumping = !is_dead && !local_in_veh && self.natives.is_ped_jumping(me);
+                let is_falling = !is_dead && !local_in_veh && self.natives.is_ped_falling(me);
+                let is_ragdoll = !is_dead && self.natives.is_ped_ragdoll(me);
+
+                local_flags = if local_in_veh {
+                    FLAG_IN_VEHICLE
                 } else {
-                    self.prev_local_veh_heading = None;
-                    if self.my_personal_veh.is_valid()
-                        && self.natives.does_entity_exist(self.my_personal_veh)
-                    {
-                        if let Some(vpos) = self.natives.get_entity_coords(self.my_personal_veh) {
-                            let net_id = self.my_vehicle_id(self.my_personal_veh);
-                            let heading = self.natives.get_entity_heading(self.my_personal_veh);
-                            let rot = self.natives.get_entity_rotation(self.my_personal_veh).map(|r| r.to_arr()).unwrap_or([0.0, 0.0, heading]);
-                            let vhp = self.natives.get_entity_health(self.my_personal_veh).clamp(0, u16::MAX as i32) as u16;
-                            local_veh_state = Some(VehicleState {
-                                seq: self.frames_run as u32,
-                                tick_ms: 0,
-                                net_id,
-                                owner_is_joiner: false,
-                                lease_epoch: 1,
-                                model_key: self.natives.get_entity_model(self.my_personal_veh),
-                                pos: vpos.to_arr(),
-                                vel: [0.0, 0.0, 0.0],
-                                rot,
-                                heading,
-                                speed: self.natives.get_entity_speed(self.my_personal_veh),
-                                steer: 0.0,
-                                seat_index: SEAT_NONE,
-                                occupied: false,
-                                veh_flags: VEH_FLAG_ENGINE_ON | VEH_FLAG_PERSONAL,
-                                health: vhp,
-                            });
-                        }
+                    FLAG_ON_FOOT
+                };
+                if !local_in_veh && !is_crouching && local_speed > 4.6 {
+                    local_flags |= FLAG_SPRINTING;
+                }
+                if is_dead {
+                    local_flags |= FLAG_DEAD;
+                }
+                if is_crouching {
+                    local_flags |= FLAG_CROUCHING;
+                }
+                if is_jumping {
+                    local_flags |= FLAG_JUMPING;
+                }
+                if is_falling {
+                    local_flags |= FLAG_FALLING;
+                }
+                if is_ragdoll {
+                    local_flags |= FLAG_RAGDOLL;
+                }
+                if is_aiming {
+                    local_flags |= FLAG_AIMING;
+                }
+                if is_shooting {
+                    local_flags |= FLAG_FIRING;
+                    if !self.local_was_shooting || self.frames_run % 6 == 0 {
+                        self.local_shot_seq = self.local_shot_seq.wrapping_add(1).max(1);
                     }
+                }
+                self.local_was_shooting = is_shooting;
+
+                if is_aiming || is_shooting {
+                    local_aim_target = self
+                        .natives
+                        .compute_camera_aim_target(40.0)
+                        .unwrap_or_else(|| {
+                            let fwd = self
+                                .natives
+                                .get_entity_forward_vector(me)
+                                .map(|v| v.to_arr())
+                                .unwrap_or([-local_heading.sin(), local_heading.cos(), 0.0]);
+                            [
+                                local_pos[0] + fwd[0] * 30.0,
+                                local_pos[1] + fwd[1] * 30.0,
+                                local_pos[2] + fwd[2] * 30.0 + 0.65,
+                            ]
+                        });
                 }
             }
         }
@@ -1048,13 +1059,13 @@ impl EngineRuntime {
             }
         }
 
-        // 7c. World Sync: vehicles, wanted, weather, clock, ambient traffic/peds
-        let (_active_local_veh_state, _world_snapshot) = self.world_sync.tick(
+        // 7c. World Sync: unified vehicles, wanted, weather, clock, ambient traffic/peds
+        let (active_local_veh_state, _world_snapshot) = self.world_sync.tick(
             self.role,
             peer_connected,
             self.frames_run,
             capture_ms,
-            1.0 / 60.0, // dt approximation
+            frame_dt,
             me,
             local_pos,
             local_vel,
@@ -1070,8 +1081,10 @@ impl EngineRuntime {
             &mut outbound_world_packets,
             &mut events,
         );
+        let (local_veh_net_id, local_seat_index) =
+            self.world_sync.local_active_vehicle_info(&self.natives, me);
 
-        // 8. Spawn & Sync Visible Player 2 Ped, Clothes, and Personal Vehicle
+        // 8. Spawn & Sync Visible Player 2 Ped, Clothes, Seating, Combat & Animations
         if !peer_connected {
             self.despawn_player2(&mut events);
         } else if has_live_player {
@@ -1084,13 +1097,12 @@ impl EngineRuntime {
                 &mut events,
             );
         }
-        if self.frames_run % 120 == 0 {
-            self.prune_my_vehicle_ids();
-        }
 
         // 9. Push updated state back to SharedBridge
         let p2_ped_alive = self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped);
-        let p2_veh_alive = self.p2_veh.is_valid() && self.natives.does_entity_exist(self.p2_veh);
+        let p2_veh_alive = self
+            .world_sync
+            .has_remote_vehicle_spawned(self.role, &self.natives);
         let prof_sync = self.profile.to_sync();
 
         if let Ok(mut sh) = SHARED.try_lock() {
@@ -1103,8 +1115,15 @@ impl EngineRuntime {
             sh.local_model_key = local_model_key;
             sh.local_char_hash = self.local_char_hash;
             sh.local_weapon_hash = local_weapon_hash;
+            sh.local_health = local_health;
+            sh.local_max_health = local_max_health;
+            sh.local_flags = local_flags;
+            sh.local_aim_target = local_aim_target;
+            sh.local_shot_seq = self.local_shot_seq;
+            sh.local_veh_net_id = local_veh_net_id;
+            sh.local_seat_index = local_seat_index;
             sh.local_in_vehicle = local_in_veh;
-            sh.local_vehicle = local_veh_state;
+            sh.local_vehicle = active_local_veh_state;
             sh.local_clock = local_clock;
             sh.local_profile = prof_sync;
             // Queue this frame so the network thread sends every fresh capture exactly once,
@@ -1310,8 +1329,8 @@ impl EngineRuntime {
             MenuCommand::SaveCurrentVehicle => {
                 if local_in_veh {
                     let veh = self.natives.get_vehicle_ped_is_using(me);
-                    if veh.is_valid() && veh == self.p2_veh {
-                        // That car is our copy of Player 2's car; their game moves it.
+                    if veh.is_valid() && self.world_sync.is_remote_owned_vehicle(self.role, veh) {
+                        // That car is our synced copy of Player 2's car; their game owns it.
                         overlay::set_toast("This is Player 2's car - get in your own car to save it");
                     } else if veh.is_valid() {
                         let key = self.natives.get_entity_model(veh);
@@ -1401,6 +1420,19 @@ impl EngineRuntime {
                         }
                     }
                 }
+            }
+            MenuCommand::ResyncPeer => {
+                self.world_sync.reset_playout_buffers();
+                self.p2_perschar_unavail = None;
+                self.reset_p2_anim_state();
+                if self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped) {
+                    self.natives.reassert_puppet_lockdown(self.p2_ped, true);
+                    self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                    if let Some((_, pc)) = self.p2_locked_perschar {
+                        self.natives.lockdown_perschar(pc);
+                    }
+                }
+                events.push("Resynced Player 2 puppet & all world vehicle playout buffers.".to_string());
             }
             _ => {}
         }
@@ -1562,53 +1594,49 @@ impl EngineRuntime {
         events.push(msg);
     }
 
-    /// Our own id for one of our vehicles (handed out on first use).
-    fn my_vehicle_id(&mut self, veh: Entity) -> u32 {
-        if let Some(&(_, id)) = self.my_veh_ids.iter().find(|(e, _)| *e == veh) {
-            return id;
+    /// Takes exclusive script ownership & pauses story schedule/AI on a persistent protagonist
+    /// used as Player 2's puppet so single-player AI never takes over.
+    fn lock_p2_perschar(&mut self, char_hash: u32, pc: Entity) {
+        if let Some((_, old_pc)) = self.p2_locked_perschar {
+            if old_pc != pc {
+                self.natives.release_perschar_lockdown(old_pc);
+            }
         }
-        let id = self.next_my_veh_id;
-        // Stay clear of the flag bit and of the legacy id (1) when wrapping.
-        self.next_my_veh_id = match self.next_my_veh_id.wrapping_add(1) & !VEH_ID_RECEIVER_OWNED {
-            n if n < VEH_ID_FIRST => VEH_ID_FIRST,
-            n => n,
-        };
-        if self.my_veh_ids.len() >= MAX_MY_VEH_IDS {
-            self.my_veh_ids.remove(0);
-        }
-        self.my_veh_ids.push((veh, id));
-        id
+        self.natives.lockdown_perschar(pc);
+        self.p2_locked_perschar = Some((char_hash, pc));
     }
 
-    /// The id to send for the vehicle we are sitting in: if it is our copy of Player 2's car,
-    /// name THEIR car (so their game seats us in the real one instead of making a copy).
-    fn vehicle_net_id_for(&mut self, veh: Entity) -> u32 {
-        if veh == self.p2_veh && self.p2_veh_remote_id >= VEH_ID_FIRST {
-            VEH_ID_RECEIVER_OWNED | self.p2_veh_remote_id
-        } else {
-            self.my_vehicle_id(veh)
+    /// Cleanly releases persistent protagonist lockdown (on disconnect, rebuild, or player switch).
+    fn unlock_p2_perschar(&mut self) {
+        if let Some((_, pc)) = self.p2_locked_perschar.take() {
+            self.natives.release_perschar_lockdown(pc);
         }
     }
 
-    /// One of our own vehicles by the id we gave it, if it still exists.
-    fn my_vehicle_by_id(&self, id: u32) -> Option<Entity> {
-        self.my_veh_ids
-            .iter()
-            .find(|(_, i)| *i == id)
-            .map(|(e, _)| *e)
-            .filter(|e| self.natives.does_entity_exist(*e))
+    fn reset_p2_anim_state(&mut self) {
+        self.p2_last_task_frame = 0;
+        self.p2_last_task_target = None;
+        self.p2_last_moving = false;
+        self.p2_last_blend = 0.0;
+        self.p2_last_weapon = 0;
+        self.p2_last_crouched = false;
+        self.p2_last_dead = false;
+        self.p2_combat_mode = 0;
+        self.p2_last_combat_frame = 0;
+        self.p2_last_aim_target = [0.0, 0.0, 0.0];
+        self.p2_last_shot_seq = 0;
+        self.p2_last_idle_turn_frame = 0;
     }
 
-    fn prune_my_vehicle_ids(&mut self) {
-        let natives = &self.natives;
-        self.my_veh_ids.retain(|(e, _)| natives.does_entity_exist(*e));
-    }
-
-    /// Lets go of the puppet: deletes a spawned ped, re-parks our own story ped if the puppet
-    /// was wearing it, and leaves a story protagonist to the game.
+    /// Lets go of the puppet: unlocks protagonist AI if locked, deletes a spawned ped, re-parks
+    /// our own story ped if the puppet was wearing it, and leaves a story protagonist to the game.
     fn release_p2_ped(&mut self) {
+        self.unlock_p2_perschar();
         self.natives.remove_blip(&mut self.p2_ped_blip);
         if self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped) {
+            if self.p2_last_crouched {
+                self.natives.set_ped_crouch_movement(self.p2_ped, false, -1);
+            }
             if !self.p2_is_perschar {
                 self.natives.delete_ped(self.p2_ped);
             } else if self.p2_ped == self.saved_story_ped {
@@ -1624,9 +1652,7 @@ impl EngineRuntime {
         self.p2_ped_model_key = 0;
         self.p2_requested_model = 0;
         self.p2_last_applied_outfit = None;
-        self.p2_last_task_target = None;
-        self.p2_last_moving = false;
-        self.p2_last_weapon = 0;
+        self.reset_p2_anim_state();
     }
 
     fn current_body(&self) -> PuppetBody {
@@ -1674,47 +1700,6 @@ impl EngineRuntime {
             return Some(wanted);
         }
         [-1, 0, 1, 2].iter().copied().find(|&s| s != wanted && free_for_p2(s))
-    }
-
-    /// Moves a vehicle along the path the other player is driving it (or parks it where they
-    /// left it). Used for our copy of their car, and for our car while they drive it.
-    fn drive_toward(&self, veh: Entity, rv: &VehicleState) {
-        let cur = self
-            .natives
-            .get_entity_coords(veh)
-            .map(|v| v.to_arr())
-            .unwrap_or(rv.pos);
-        if rv.occupied {
-            let dist = dist3(cur, rv.pos);
-            if dist > 10.0 {
-                self.natives
-                    .set_entity_coords_no_offset(veh, Vec3::from_arr(rv.pos));
-                self.natives.set_entity_heading(veh, rv.heading);
-                self.natives.set_entity_velocity(veh, Vec3::from_arr(rv.vel));
-            } else if rv.speed < 0.25 && dist < 0.8 {
-                self.natives
-                    .set_entity_velocity(veh, Vec3::from_arr([0.0, 0.0, 0.0]));
-                let cur_h = self.natives.get_entity_heading(veh);
-                self.natives
-                    .set_entity_heading(veh, lerp_angle_rad(cur_h, rv.heading, 0.35));
-            } else {
-                let corr = [
-                    (rv.pos[0] - cur[0]) * 3.5,
-                    (rv.pos[1] - cur[1]) * 3.5,
-                    (rv.pos[2] - cur[2]).clamp(-2.5, 2.5) * 1.8,
-                ];
-                let v_cmd = [rv.vel[0] + corr[0], rv.vel[1] + corr[1], rv.vel[2] + corr[2]];
-                self.natives.set_entity_velocity(veh, Vec3::from_arr(v_cmd));
-                let cur_h = self.natives.get_entity_heading(veh);
-                self.natives
-                    .set_entity_heading(veh, lerp_angle_rad(cur_h, rv.heading, 0.42));
-                self.natives.set_vehicle_steer_bias(veh, rv.steer);
-            }
-        } else if dist3(cur, rv.pos) > 12.0 {
-            self.natives
-                .set_entity_coords_no_offset(veh, Vec3::from_arr(rv.pos));
-            self.natives.set_entity_heading(veh, rv.heading);
-        }
     }
 
     fn start_switch_story(
@@ -1806,13 +1791,17 @@ impl EngineRuntime {
             } => {
                 let target = self.natives.get_perschar_ped_index(pc);
                 if self.natives.does_entity_exist(target) {
-                    // If P2 was currently borrowing this protagonist, release P2's handle first
-                    if self.p2_ped == target {
+                    // If P2 was currently borrowing/locking this protagonist, cleanly unlock & release first!
+                    if self.p2_ped == target
+                        || self.p2_locked_perschar.map(|(h, _)| h) == Some(char_hash)
+                    {
                         self.release_p2_ped();
-                        // It was a puppet: drop its scripted walk before we play it.
+                        // It was a puppet: drop its scripted walk/aim before we play it.
                         self.natives.clear_ped_tasks_immediately(target);
                     }
+                    self.natives.release_perschar_lockdown(pc);
                     // Puppets and parked story peds are made invincible; we play this one.
+                    self.natives.reset_entity_alpha(target);
                     self.natives.set_entity_invincible(target, false);
                     self.natives.freeze_entity_position(target, false);
                     self.natives.set_entity_collision(target, true);
@@ -2056,12 +2045,20 @@ impl EngineRuntime {
         events: &mut Vec<String>,
     ) {
         // --- A. Player 2's body (puppet ped: their Jason/Lucia, or a ped of their model) ---
+        if self.p2_ped.is_valid() && self.p2_ped == local_me {
+            // Never puppet our own controlled protagonist ped!
+            self.release_p2_ped();
+        }
         let p2_alive = self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped);
         if !p2_alive {
+            if self.p2_perschar_job.is_none() {
+                self.unlock_p2_perschar();
+            }
             self.p2_ped = Entity::NONE;
             self.p2_is_perschar = false;
             self.p2_perschar_hash = 0;
             self.natives.remove_blip(&mut self.p2_ped_blip);
+            self.reset_p2_anim_state();
         }
 
         if let Some(rp) = remote_player {
@@ -2120,6 +2117,9 @@ impl EngineRuntime {
                         PuppetBody::Perschar(char_hash) => {
                             let pc = self.natives.create_persistent_character(char_hash);
                             if self.natives.is_persistent_character_valid(pc) {
+                                // Pull the persistent protagonist's world anchor next to Player 2 BEFORE spawning
+                                // so RAGE 9 streams them in locally instead of miles away at a story safehouse!
+                                self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
                                 let existing = self.natives.get_perschar_ped_index(pc);
                                 if !self.natives.does_entity_exist(existing) {
                                     let _ = self.natives.force_spawn_perschar(pc);
@@ -2134,7 +2134,8 @@ impl EngineRuntime {
                                     char_display_name(char_hash)
                                 ));
                             } else {
-                                self.p2_ped_spawn_cooldown = 30;
+                                self.p2_perschar_unavail = Some((char_hash, self.frames_run));
+                                self.p2_ped_spawn_cooldown = 15;
                             }
                         }
                         PuppetBody::Model(model) => {
@@ -2167,6 +2168,7 @@ impl EngineRuntime {
                 } => {
                     let ped = self.natives.get_perschar_ped_index(pc);
                     if self.natives.does_entity_exist(ped) && ped != local_me {
+                        self.lock_p2_perschar(char_hash, pc);
                         self.natives.harden_puppet_ped(ped);
                         // It may be our own parked story ped (frozen, no collision).
                         self.natives.freeze_entity_position(ped, false);
@@ -2174,6 +2176,7 @@ impl EngineRuntime {
                         self.natives.give_basic_weapon_loadout(ped);
                         if let Some(rp) = remote_player {
                             if is_valid_world_pos(rp.pos) {
+                                self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
                                 self.natives
                                     .set_entity_coords_no_offset(ped, Vec3::from_arr(rp.pos));
                                 self.natives.set_entity_heading(ped, rp.heading);
@@ -2183,9 +2186,7 @@ impl EngineRuntime {
                         self.p2_is_perschar = true;
                         self.p2_perschar_hash = char_hash;
                         self.p2_ped_model_key = self.natives.get_entity_model(ped);
-                        self.p2_last_weapon = 0;
-                        self.p2_last_moving = false;
-                        self.p2_last_task_target = None;
+                        self.reset_p2_anim_state();
                         let pos = self
                             .natives
                             .get_entity_coords(ped)
@@ -2200,12 +2201,26 @@ impl EngineRuntime {
                             true,
                         );
                         events.push(format!(
-                            "PLAYER 2 ({}) VISIBLE IN WORLD WITH CLOTHES SYNC!",
+                            "PLAYER 2 ({}) VISIBLE IN WORLD (AI LOCKED + CLOTHES SYNC)!",
                             char_display_name(char_hash)
                         ));
-                    } else if frames >= 150 {
-                        self.p2_ped_spawn_cooldown = 120;
+                    } else if frames >= 120 {
+                        // Fall back cleanly to a model ped so Player 2 is ALWAYS visible!
+                        self.p2_perschar_unavail = Some((char_hash, self.frames_run));
+                        self.p2_ped_spawn_cooldown = 15;
+                        events.push(format!(
+                            "Persistent {} did not materialize after 120 frames — falling back to ped model",
+                            char_display_name(char_hash)
+                        ));
                     } else {
+                        if frames % 35 == 10 {
+                            if let Some(rp) = remote_player {
+                                if is_valid_world_pos(rp.pos) {
+                                    self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
+                                }
+                            }
+                            let _ = self.natives.force_spawn_perschar(pc);
+                        }
                         self.p2_perschar_job = Some(P2PerscharJob::Spawning {
                             char_hash,
                             pc,
@@ -2222,6 +2237,11 @@ impl EngineRuntime {
                     if stage == 0 {
                         let old = self.natives.get_perschar_ped_index(pc);
                         if !self.natives.does_entity_exist(old) || frames >= 45 {
+                            if let Some(rp) = remote_player {
+                                if is_valid_world_pos(rp.pos) {
+                                    self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
+                                }
+                            }
                             let _ = self.natives.force_spawn_perschar(pc);
                             self.p2_perschar_job = Some(P2PerscharJob::RebuildingClothes {
                                 char_hash,
@@ -2240,12 +2260,14 @@ impl EngineRuntime {
                     } else {
                         let new_ped = self.natives.get_perschar_ped_index(pc);
                         if self.natives.does_entity_exist(new_ped) && new_ped != local_me {
+                            self.lock_p2_perschar(char_hash, pc);
                             self.natives.harden_puppet_ped(new_ped);
                             self.natives.freeze_entity_position(new_ped, false);
                             self.natives.set_entity_collision(new_ped, true);
                             self.natives.give_basic_weapon_loadout(new_ped);
                             if let Some(rp) = remote_player {
                                 if is_valid_world_pos(rp.pos) {
+                                    self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
                                     self.natives.set_entity_coords_no_offset(
                                         new_ped,
                                         Vec3::from_arr(rp.pos),
@@ -2256,8 +2278,7 @@ impl EngineRuntime {
                             self.p2_ped = new_ped;
                             self.p2_is_perschar = true;
                             self.p2_perschar_hash = char_hash;
-                            self.p2_last_moving = false;
-                            self.p2_last_task_target = None;
+                            self.reset_p2_anim_state();
                             let pos = self.natives.get_entity_coords(new_ped).unwrap_or_default();
                             attach_blip(
                                 &self.natives,
@@ -2272,7 +2293,17 @@ impl EngineRuntime {
                                 "Applied Player 2 synced clothes to {}!",
                                 char_display_name(char_hash)
                             ));
-                        } else if frames < 150 {
+                        } else if frames >= 120 {
+                            self.p2_perschar_unavail = Some((char_hash, self.frames_run));
+                            self.p2_ped_spawn_cooldown = 15;
+                            events.push(format!(
+                                "Clothes rebuild for {} timed out — falling back to ped model",
+                                char_display_name(char_hash)
+                            ));
+                        } else {
+                            if frames % 35 == 10 {
+                                let _ = self.natives.force_spawn_perschar(pc);
+                            }
                             self.p2_perschar_job = Some(P2PerscharJob::RebuildingClothes {
                                 char_hash,
                                 pc,
@@ -2290,14 +2321,14 @@ impl EngineRuntime {
             SpawnOutcome::Pending => {}
             SpawnOutcome::Ready(ped, actual_key) => {
                 self.natives.harden_puppet_ped(ped);
+                self.natives.freeze_entity_position(ped, false);
+                self.natives.set_entity_collision(ped, true);
                 self.natives.give_basic_weapon_loadout(ped);
                 self.p2_ped = ped;
                 self.p2_ped_model_key = actual_key;
                 self.p2_is_perschar = false;
                 self.p2_perschar_hash = 0;
-                self.p2_last_weapon = 0;
-                self.p2_last_moving = false;
-                self.p2_last_task_target = None;
+                self.reset_p2_anim_state();
                 let pos = self
                     .natives
                     .get_entity_coords(ped)
@@ -2318,7 +2349,7 @@ impl EngineRuntime {
                 ));
             }
             SpawnOutcome::Failed(e) => {
-                self.p2_ped_spawn_cooldown = 120;
+                self.p2_ped_spawn_cooldown = 90;
                 events.push(format!("Player 2 ped spawn failed (will retry): {}", e));
             }
         }
@@ -2352,6 +2383,7 @@ impl EngineRuntime {
                     if changed {
                         let pc = self.natives.create_persistent_character(self.p2_perschar_hash);
                         if self.natives.is_persistent_character_valid(pc) {
+                            self.unlock_p2_perschar();
                             self.natives.force_despawn_perschar(pc);
                             self.p2_perschar_job = Some(P2PerscharJob::RebuildingClothes {
                                 char_hash: self.p2_perschar_hash,
@@ -2365,295 +2397,349 @@ impl EngineRuntime {
             }
         }
 
-        // --- B. Player 2's vehicle ---
-        // If they are sitting in one of OUR cars (they see it as a copy), use our real car
-        // instead of spawning a second copy of it next to the first.
-        let in_my_car: Option<Entity> = remote_vehicle
-            .filter(|rv| rv.occupied)
-            .and_then(|rv| rules::receiver_owned_vehicle_id(rv.net_id))
-            .and_then(|id| self.my_vehicle_by_id(id));
-
-        let veh_alive = self.p2_veh.is_valid() && self.natives.does_entity_exist(self.p2_veh);
-        if !veh_alive {
-            self.p2_veh = Entity::NONE;
-            self.p2_veh_model_key = 0;
-            self.p2_veh_remote_id = 0;
-            self.natives.remove_blip(&mut self.p2_veh_blip);
+        // --- B. Unified seating, protagonist lockdown watchdog, animations, aiming & shooting ---
+        let p2_ok = self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped);
+        if !p2_ok {
+            return;
         }
+        let Some(rp) = remote_player else {
+            return;
+        };
+        self.p2_moves += 1;
 
-        if in_my_car.is_none() {
-            if let Some(rv) = remote_vehicle {
-                if rv.model_key != 0 && is_valid_world_pos(rv.pos) {
-                    // Their id for this car. 0 when it names one of ours that no longer
-                    // exists (then the copy below stands in for it).
-                    let rid = if rules::receiver_owned_vehicle_id(rv.net_id).is_some() {
-                        0
-                    } else {
-                        rv.net_id
-                    };
-                    let model_changed = veh_alive && self.p2_veh_model_key != rv.model_key;
-                    // A different car of the same model. Older mods send id 1 for every car,
-                    // so only ids we can tell apart count.
-                    let car_changed = veh_alive
-                        && rid >= VEH_ID_FIRST
-                        && self.p2_veh_remote_id >= VEH_ID_FIRST
-                        && rid != self.p2_veh_remote_id;
-                    if (!veh_alive || model_changed || car_changed)
-                        && !self.p2_veh_spawner.is_busy()
-                        && self.p2_veh_spawn_cooldown == 0
-                    {
-                        if veh_alive {
-                            self.natives.remove_blip(&mut self.p2_veh_blip);
-                            if self.natives.is_ped_in_any_vehicle(local_me)
-                                && self.natives.get_vehicle_ped_is_using(local_me) == self.p2_veh
-                            {
-                                // We are sitting in their old car: leave it to us, don't delete it.
-                                events.push("Player 2 changed cars - keeping the old one you are in".to_string());
-                            } else {
-                                self.natives.delete_vehicle(self.p2_veh);
-                            }
-                            self.p2_veh = Entity::NONE;
-                            self.p2_veh_model_key = 0;
-                            self.p2_veh_remote_id = 0;
-                        }
-                        self.p2_veh_pending_id = rid;
-                        self.p2_veh_pending_model = rv.model_key;
-                        let fallback = model_key(DEFAULT_P2_VEHICLE_MODEL);
-                        self.p2_veh_spawner.start(
-                            &self.natives,
-                            SpawnKind::Vehicle,
-                            rv.model_key,
-                            fallback,
-                            Vec3::from_arr(rv.pos),
-                            rv.heading,
-                        );
-                        events.push(format!(
-                            "Spawning Player 2 vehicle (model=0x{:016X}, id={})...",
-                            rv.model_key, rid
-                        ));
+        let remote_dead = (rp.flags & FLAG_DEAD) != 0;
+
+        // 1. Periodic visibility & protagonist AI lockdown watchdog (every 30 frames)
+        if self.frames_run % 30 == 0 {
+            self.natives.reassert_puppet_lockdown(self.p2_ped, !remote_dead);
+            if self.p2_is_perschar {
+                if let Some((_, pc)) = self.p2_locked_perschar {
+                    self.natives.lockdown_perschar(pc);
+                    if is_valid_world_pos(rp.pos) {
+                        self.natives.warp_perschar_position(pc, Vec3::from_arr(rp.pos));
                     }
                 }
             }
         }
-        if self.p2_veh_spawn_cooldown > 0 {
-            self.p2_veh_spawn_cooldown -= 1;
+
+        // 2. Death & revive synchronization
+        if remote_dead {
+            if !self.p2_last_dead {
+                self.p2_last_dead = true;
+                self.natives.set_entity_invincible(self.p2_ped, false);
+                self.natives.set_entity_health(self.p2_ped, 0);
+                self.p2_combat_mode = 0;
+                self.p2_last_moving = false;
+                self.p2_last_task_target = None;
+            }
+            if self.p2_ped_blip != 0 && self.natives.does_blip_exist(self.p2_ped_blip) {
+                if let Some(c) = self.natives.get_entity_coords(self.p2_ped) {
+                    self.natives.blip_set_coords(self.p2_ped_blip, c);
+                }
+            }
+            return;
+        } else if self.p2_last_dead || self.natives.is_ped_dead_or_dying(self.p2_ped) {
+            self.p2_last_dead = false;
+            if let Some((_, pc)) = self.p2_locked_perschar {
+                self.natives.revive_perschar(pc);
+            }
+            let target_hp = (rp.max_health as i32).max(200);
+            self.natives.set_entity_health(self.p2_ped, target_hp);
+            self.natives.set_entity_invincible(self.p2_ped, true);
+            self.natives.clear_ped_tasks_immediately(self.p2_ped);
+            self.p2_combat_mode = 0;
+            self.p2_last_moving = false;
+            self.p2_last_task_target = None;
         }
 
-        match self.p2_veh_spawner.tick(&mut self.spawn_ctx, &self.natives) {
-            SpawnOutcome::Pending => {}
-            SpawnOutcome::Ready(veh, actual_key) => {
-                self.natives.setup_vehicle(veh);
-                self.p2_veh = veh;
-                self.p2_veh_remote_id = self.p2_veh_pending_id;
-                // The model we ASKED for: if it could not load and the spawner fell back to
-                // another one, comparing that fallback would respawn the car forever.
-                self.p2_veh_model_key = self.p2_veh_pending_model;
-                let vpos = self
-                    .natives
-                    .get_entity_coords(veh)
-                    .or_else(|| remote_vehicle.map(|r| Vec3::from_arr(r.pos)))
-                    .unwrap_or_default();
-                attach_blip(
-                    &self.natives,
-                    &mut self.p2_veh_blip,
-                    veh,
-                    vpos,
-                    "blip_style_personal_vehicle",
-                    "blip_car",
-                    false,
-                );
-                events.push(format!(
-                    "PLAYER 2 VEHICLE VISIBLE IN WORLD! (model=0x{:016X}, blip={})",
-                    actual_key, self.p2_veh_blip
-                ));
-            }
-            SpawnOutcome::Failed(e) => {
-                self.p2_veh_model_key = 0;
-                self.p2_veh_spawn_cooldown = 180;
-                events.push(format!("Player 2 vehicle spawn failed (will retry): {}", e));
-            }
+        // 3. Weapon sync (keep ammo infinite so CTaskGun always produces live tracers & recoil)
+        if rp.weapon_hash != 0 && rp.weapon_hash != self.p2_last_weapon {
+            self.natives.set_ped_infinite_ammo_all(self.p2_ped, true);
+            self.natives.set_ped_infinite_ammo_clip(self.p2_ped, true);
+            self.natives.set_current_ped_weapon(self.p2_ped, rp.weapon_hash);
+            self.p2_last_weapon = rp.weapon_hash;
         }
 
-        // --- C. Smooth locomotion & physics-driven vehicle sync ---
-        let p2_ok = self.p2_ped.is_valid() && self.natives.does_entity_exist(self.p2_ped);
-        let veh_ok = self.p2_veh.is_valid() && self.natives.does_entity_exist(self.p2_veh);
-
-        let p2_in_veh = remote_player
-            .map(|r| (r.flags & FLAG_IN_VEHICLE) != 0)
-            .unwrap_or(false)
+        // 4. Shared-ride vehicle seating (resolved through unified WorldSyncRuntime — ZERO duplicate cars!)
+        let p2_in_veh = (rp.flags & FLAG_IN_VEHICLE) != 0
             || remote_vehicle.map(|v| v.occupied).unwrap_or(false);
 
-        if let Some(rv) = remote_vehicle {
-            if is_valid_world_pos(rv.pos) {
-                match in_my_car {
-                    Some(car) => {
-                        // They drive our car and we are not its driver: move it along their path.
-                        if rv.seat_index == -1
-                            && self.natives.get_ped_in_vehicle_seat(car, -1) != local_me
-                        {
-                            self.drive_toward(car, rv);
+        if p2_in_veh {
+            let veh_net_id = if rp.veh_net_id != 0 {
+                rp.veh_net_id
+            } else {
+                remote_vehicle.map(|v| v.net_id).unwrap_or(0)
+            };
+            let veh_pos_hint = remote_vehicle.map(|v| v.pos).unwrap_or(rp.pos);
+            let veh_model_hint = remote_vehicle.map(|v| v.model_key).unwrap_or(0);
+            let seat_car = self.world_sync.find_vehicle_for_remote(
+                &self.natives,
+                veh_net_id,
+                veh_pos_hint,
+                veh_model_hint,
+            );
+
+            if let Some(car) = seat_car {
+                self.p2_last_task_target = None;
+                self.p2_last_moving = false;
+                self.p2_combat_mode = 0;
+                if self.p2_last_crouched {
+                    self.natives.set_ped_crouch_movement(self.p2_ped, false, -1);
+                    self.p2_last_crouched = false;
+                }
+                let wanted = if rp.seat_index != SEAT_NONE {
+                    rp.seat_index as i32
+                } else {
+                    remote_vehicle.map(|v| v.seat_index as i32).unwrap_or(-1)
+                };
+                if let Some(seat) = self.pick_seat(car, wanted) {
+                    if self.natives.get_ped_in_vehicle_seat(car, seat) != self.p2_ped {
+                        self.natives.set_ped_into_vehicle(self.p2_ped, car, seat);
+                    }
+                }
+            } else if is_valid_world_pos(rp.pos) {
+                // Vehicle is still streaming in: hold P2 cleanly at vehicle coordinates without
+                // kicking them out of an existing car or making them sprint down the highway on foot!
+                if !self.natives.is_ped_in_any_vehicle(self.p2_ped) {
+                    let cur = self
+                        .natives
+                        .get_entity_coords(self.p2_ped)
+                        .map(|v| v.to_arr())
+                        .unwrap_or(rp.pos);
+                    if dist3(cur, rp.pos) > 3.5 {
+                        self.natives
+                            .set_entity_coords_no_offset(self.p2_ped, Vec3::from_arr(rp.pos));
+                        self.natives.set_entity_heading(self.p2_ped, rp.heading);
+                    }
+                    self.natives
+                        .set_entity_velocity(self.p2_ped, Vec3::from_arr(rp.vel));
+                }
+            }
+        } else if is_valid_world_pos(rp.pos) {
+            // 5. On-foot locomotion, crouch, jumping/falling, aiming & shooting
+            if self.natives.is_ped_in_any_vehicle(self.p2_ped) {
+                self.natives.task_leave_any_vehicle(self.p2_ped);
+                self.p2_last_task_target = None;
+                self.p2_last_moving = false;
+                self.p2_combat_mode = 0;
+            } else {
+                let want_crouch = (rp.flags & FLAG_CROUCHING) != 0;
+                if want_crouch != self.p2_last_crouched {
+                    self.natives
+                        .set_ped_crouch_movement(self.p2_ped, want_crouch, -1);
+                    self.p2_last_crouched = want_crouch;
+                }
+
+                let cur = self
+                    .natives
+                    .get_entity_coords(self.p2_ped)
+                    .map(|v| v.to_arr())
+                    .unwrap_or(rp.pos);
+                let dx = rp.pos[0] - cur[0];
+                let dy = rp.pos[1] - cur[1];
+                let dz = rp.pos[2] - cur[2];
+                let dist_xy = (dx * dx + dy * dy).sqrt();
+                let dist_3d = (dx * dx + dy * dy + dz * dz).sqrt();
+                let vel_xy = (rp.vel[0] * rp.vel[0] + rp.vel[1] * rp.vel[1]).sqrt();
+                let eff_speed = rp.speed.max(vel_xy);
+                let is_airborne = (rp.flags & (FLAG_JUMPING | FLAG_FALLING)) != 0;
+
+                let shot_bumped = rp.shot_seq != 0 && rp.shot_seq != self.p2_last_shot_seq;
+                if shot_bumped {
+                    self.p2_last_shot_seq = rp.shot_seq;
+                }
+                let want_fire = (rp.flags & FLAG_FIRING) != 0 || shot_bumped;
+                let want_aim = want_fire || (rp.flags & FLAG_AIMING) != 0;
+                let want_combat: u8 = if want_fire {
+                    2
+                } else if want_aim {
+                    1
+                } else {
+                    0
+                };
+                let aim_pt = if is_valid_world_pos(rp.aim_target) {
+                    rp.aim_target
+                } else {
+                    [
+                        rp.pos[0] - rp.heading.sin() * 25.0,
+                        rp.pos[1] + rp.heading.cos() * 25.0,
+                        rp.pos[2] + 0.65,
+                    ]
+                };
+
+                if dist_3d > 10.0 || (!is_airborne && dz.abs() > 3.2) {
+                    self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                    self.natives
+                        .set_entity_coords_no_offset(self.p2_ped, Vec3::from_arr(rp.pos));
+                    self.natives.set_entity_heading(self.p2_ped, rp.heading);
+                    self.p2_last_task_target = None;
+                    self.p2_last_moving = false;
+                    self.p2_combat_mode = 0;
+                } else if want_combat != 0 {
+                    // Aiming or Shooting via binary-verified RAGE 9 CTaskGun (WCT_AIM=5, WCT_FIRE=8)
+                    let mode_changed = want_combat != self.p2_combat_mode;
+                    let aim_shifted = dist3(self.p2_last_aim_target, aim_pt) > 0.65;
+                    let interval = self.frames_run.saturating_sub(self.p2_last_combat_frame) >= 6;
+                    if mode_changed || shot_bumped || (aim_shifted && interval) {
+                        self.p2_combat_mode = want_combat;
+                        self.p2_last_combat_frame = self.frames_run;
+                        self.p2_last_aim_target = aim_pt;
+                        self.p2_last_moving = false;
+                        self.p2_last_task_target = None;
+                        let armed = rp.weapon_hash != 0 && rp.weapon_hash != WEAPON_UNARMED;
+                        if armed {
+                            let wct = if want_combat == 2 { WCT_FIRE } else { WCT_AIM };
+                            self.natives
+                                .task_gun_at_coord(self.p2_ped, Vec3::from_arr(aim_pt), wct, 0);
+                        } else {
+                            self.natives.task_turn_ped_to_face_coord(
+                                self.p2_ped,
+                                Vec3::from_arr(aim_pt),
+                                500,
+                            );
                         }
                     }
-                    None if veh_ok => {
-                        // Our copy of their car. If we drive it ourselves, our game moves it.
-                        if self.natives.get_ped_in_vehicle_seat(self.p2_veh, -1) != local_me {
-                            self.drive_toward(self.p2_veh, rv);
-                        }
-                        if self.p2_veh_blip != 0 && self.natives.does_blip_exist(self.p2_veh_blip) {
-                            if let Some(c) = self.natives.get_entity_coords(self.p2_veh) {
-                                self.natives.blip_set_coords(self.p2_veh_blip, c);
-                            }
-                        }
+                    // Allow strafing / combat movement while aiming WITHOUT clearing CTaskGun!
+                    if eff_speed > 0.15 || dist_xy > 0.35 {
+                        let vz = if is_airborne { rp.vel[2] } else { 0.0 };
+                        let v_corr = [
+                            (rp.vel[0] + dx * 2.6).clamp(-8.0, 8.0),
+                            (rp.vel[1] + dy * 2.6).clamp(-8.0, 8.0),
+                            vz,
+                        ];
+                        self.natives
+                            .set_entity_velocity(self.p2_ped, Vec3::from_arr(v_corr));
                     }
-                    None => {}
+                } else if is_airborne {
+                    // Jump / vault / fall: track full 3D velocity & heading cleanly
+                    if self.p2_combat_mode != 0 {
+                        self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                        self.p2_combat_mode = 0;
+                    }
+                    let v_air = [
+                        (rp.vel[0] + dx * 2.2).clamp(-12.0, 12.0),
+                        (rp.vel[1] + dy * 2.2).clamp(-12.0, 12.0),
+                        (rp.vel[2] + dz * 1.5).clamp(-18.0, 14.0),
+                    ];
+                    self.natives
+                        .set_entity_velocity(self.p2_ped, Vec3::from_arr(v_air));
+                    let cur_h = self.natives.get_entity_heading(self.p2_ped);
+                    self.natives
+                        .set_entity_heading(self.p2_ped, lerp_angle_rad(cur_h, rp.heading, 0.35));
+                    self.p2_last_moving = false;
+                    self.p2_last_task_target = None;
+                } else if eff_speed > 0.18 || dist_xy > 0.30 {
+                    // Continuous RAGE 9 moveBlendRatio: 1.0 = walk, 2.0 = jog, 3.0 = sprint
+                    if self.p2_combat_mode != 0 {
+                        self.p2_combat_mode = 0;
+                        self.p2_last_moving = false;
+                    }
+                    let mut blend = if want_crouch {
+                        1.0 + (eff_speed / 2.2).clamp(0.0, 1.0) * 0.45
+                    } else if (rp.flags & FLAG_SPRINTING) != 0 || eff_speed > 4.4 {
+                        3.0
+                    } else if eff_speed > 2.2 {
+                        1.6 + ((eff_speed - 2.2) / 2.2).clamp(0.0, 1.0) * 1.1
+                    } else {
+                        1.0 + (eff_speed / 2.2).clamp(0.0, 1.0) * 0.6
+                    };
+                    if dist_xy > 2.4 {
+                        blend = 3.0;
+                    } else if dist_xy > 1.2 {
+                        blend = blend.max(2.1);
+                    }
+
+                    // Project a continuous forward carrot so RAGE locomotion never stutters between updates
+                    let (dir_x, dir_y) = if vel_xy > 0.25 {
+                        (rp.vel[0] / vel_xy, rp.vel[1] / vel_xy)
+                    } else if dist_xy > 0.05 {
+                        (dx / dist_xy, dy / dist_xy)
+                    } else {
+                        (-rp.heading.sin(), rp.heading.cos())
+                    };
+                    let lead = (eff_speed * 0.45 + 0.85).clamp(0.85, 3.0);
+                    let lookahead = [
+                        rp.pos[0] + dir_x * lead,
+                        rp.pos[1] + dir_y * lead,
+                        rp.pos[2],
+                    ];
+
+                    let target_shifted = self
+                        .p2_last_task_target
+                        .map(|prev| dist3(prev, lookahead) > 0.35)
+                        .unwrap_or(true);
+                    let blend_changed = (blend - self.p2_last_blend).abs() > 0.35;
+                    let interval_elapsed =
+                        self.frames_run.saturating_sub(self.p2_last_task_frame) >= 6;
+
+                    if !self.p2_last_moving
+                        || blend_changed
+                        || (target_shifted && interval_elapsed)
+                    {
+                        self.p2_last_task_frame = self.frames_run;
+                        self.p2_last_task_target = Some(lookahead);
+                        self.p2_last_moving = true;
+                        self.p2_last_blend = blend;
+                        self.natives.task_go_straight_to_coord(
+                            self.p2_ped,
+                            Vec3::from_arr(lookahead),
+                            blend,
+                            rp.heading,
+                        );
+                    }
+
+                    // Gentle velocity spring when lagging > 0.55m (keeps ped glued without killing leg anims!)
+                    if dist_xy > 0.55 {
+                        let vz = if rp.vel[2] > 1.8 && dz > 0.35 {
+                            rp.vel[2]
+                        } else {
+                            0.0
+                        };
+                        let v_corr = [
+                            (rp.vel[0] + dx * 2.2).clamp(-10.0, 10.0),
+                            (rp.vel[1] + dy * 2.2).clamp(-10.0, 10.0),
+                            vz,
+                        ];
+                        self.natives
+                            .set_entity_velocity(self.p2_ped, Vec3::from_arr(v_corr));
+                    } else if rp.vel[2] > 2.2 && dz > 0.4 {
+                        self.natives.set_entity_velocity(
+                            self.p2_ped,
+                            Vec3::from_arr([rp.vel[0], rp.vel[1], rp.vel[2]]),
+                        );
+                    }
+                } else {
+                    // Peer stopped -> cleanly transition to natural idle stance + foot-pivot turning!
+                    if self.p2_last_moving || self.p2_combat_mode != 0 {
+                        self.natives.clear_ped_tasks_immediately(self.p2_ped);
+                        self.p2_last_moving = false;
+                        self.p2_combat_mode = 0;
+                        self.p2_last_task_target = None;
+                    }
+                    let cur_h = self.natives.get_entity_heading(self.p2_ped);
+                    let dh = ((rp.heading - cur_h + PI).rem_euclid(TAU) - PI).abs();
+                    if dh > 0.50
+                        && self.frames_run.saturating_sub(self.p2_last_idle_turn_frame) >= 18
+                    {
+                        self.p2_last_idle_turn_frame = self.frames_run;
+                        self.natives
+                            .task_achieve_heading(self.p2_ped, rp.heading, 650);
+                    }
+                    let next_h = lerp_angle_rad(cur_h, rp.heading, 0.28);
+                    self.natives.set_entity_heading(self.p2_ped, next_h);
                 }
             }
         }
 
-        if p2_ok {
-            if let Some(rp) = remote_player {
-                self.p2_moves += 1;
-                let seat_car = in_my_car.or(if veh_ok { Some(self.p2_veh) } else { None });
-                if let (true, Some(car)) = (p2_in_veh, seat_car) {
-                    self.p2_last_task_target = None;
-                    self.p2_last_moving = false;
-                    let wanted = remote_vehicle.map(|v| v.seat_index as i32).unwrap_or(-1);
-                    if let Some(seat) = self.pick_seat(car, wanted) {
-                        if self.natives.get_ped_in_vehicle_seat(car, seat) != self.p2_ped {
-                            self.natives.set_ped_into_vehicle(self.p2_ped, car, seat);
-                        }
-                    }
-                } else if is_valid_world_pos(rp.pos) {
-                    if self.natives.is_ped_in_any_vehicle(self.p2_ped) {
-                        self.natives.task_leave_any_vehicle(self.p2_ped);
-                        self.p2_last_task_target = None;
-                    } else {
-                        let cur = self
-                            .natives
-                            .get_entity_coords(self.p2_ped)
-                            .map(|v| v.to_arr())
-                            .unwrap_or(rp.pos);
-                        let dx = rp.pos[0] - cur[0];
-                        let dy = rp.pos[1] - cur[1];
-                        let dz = rp.pos[2] - cur[2];
-                        let dist_xy = (dx * dx + dy * dy).sqrt();
-                        let dist_3d = (dx * dx + dy * dy + dz * dz).sqrt();
-                        let vel_xy = (rp.vel[0] * rp.vel[0] + rp.vel[1] * rp.vel[1]).sqrt();
-                        let eff_speed = rp.speed.max(vel_xy);
-
-                        if dist_3d > 10.0 || dz.abs() > 3.0 {
-                            self.natives.clear_ped_tasks_immediately(self.p2_ped);
-                            self.natives
-                                .set_entity_coords_no_offset(self.p2_ped, Vec3::from_arr(rp.pos));
-                            self.natives.set_entity_heading(self.p2_ped, rp.heading);
-                            self.p2_last_task_target = None;
-                            self.p2_last_moving = false;
-                        } else if eff_speed > 0.18 || dist_xy > 0.30 {
-                            // Continuous RAGE 9 moveBlendRatio: 1.0 = walk, 2.0 = jog, 3.0 = sprint
-                            let mut blend = if (rp.flags & FLAG_SPRINTING) != 0 || eff_speed > 4.4 {
-                                3.0
-                            } else if eff_speed > 2.2 {
-                                1.6 + ((eff_speed - 2.2) / 2.2).clamp(0.0, 1.0) * 1.1
-                            } else {
-                                1.0 + (eff_speed / 2.2).clamp(0.0, 1.0) * 0.6
-                            };
-                            if dist_xy > 2.4 {
-                                blend = 3.0;
-                            } else if dist_xy > 1.2 {
-                                blend = blend.max(2.1);
-                            }
-
-                            // Project a continuous forward carrot so RAGE locomotion never stutters between updates
-                            let (dir_x, dir_y) = if vel_xy > 0.25 {
-                                (rp.vel[0] / vel_xy, rp.vel[1] / vel_xy)
-                            } else if dist_xy > 0.05 {
-                                (dx / dist_xy, dy / dist_xy)
-                            } else {
-                                (-rp.heading.sin(), rp.heading.cos())
-                            };
-                            let lead = (eff_speed * 0.45 + 0.85).clamp(0.85, 3.0);
-                            let lookahead = [
-                                rp.pos[0] + dir_x * lead,
-                                rp.pos[1] + dir_y * lead,
-                                rp.pos[2],
-                            ];
-
-                            let target_shifted = self
-                                .p2_last_task_target
-                                .map(|prev| dist3(prev, lookahead) > 0.35)
-                                .unwrap_or(true);
-                            let blend_changed = (blend - self.p2_last_blend).abs() > 0.35;
-                            let interval_elapsed =
-                                self.frames_run.saturating_sub(self.p2_last_task_frame) >= 6;
-
-                            if !self.p2_last_moving
-                                || blend_changed
-                                || (target_shifted && interval_elapsed)
-                            {
-                                self.p2_last_task_frame = self.frames_run;
-                                self.p2_last_task_target = Some(lookahead);
-                                self.p2_last_moving = true;
-                                self.p2_last_blend = blend;
-                                self.natives.task_go_straight_to_coord(
-                                    self.p2_ped,
-                                    Vec3::from_arr(lookahead),
-                                    blend,
-                                    rp.heading,
-                                );
-                            }
-
-                            // Gentle velocity spring when lagging > 0.55m (keeps ped glued without killing leg anims!)
-                            if dist_xy > 0.55 {
-                                let vz = if rp.vel[2] > 1.8 && dz > 0.35 {
-                                    rp.vel[2]
-                                } else {
-                                    0.0
-                                };
-                                let v_corr = [
-                                    rp.vel[0] + dx * 2.2,
-                                    rp.vel[1] + dy * 2.2,
-                                    vz,
-                                ];
-                                self.natives
-                                    .set_entity_velocity(self.p2_ped, Vec3::from_arr(v_corr));
-                            } else if rp.vel[2] > 2.2 && dz > 0.4 {
-                                self.natives.set_entity_velocity(
-                                    self.p2_ped,
-                                    Vec3::from_arr([rp.vel[0], rp.vel[1], rp.vel[2]]),
-                                );
-                            }
-                        } else {
-                            // Peer stopped -> cleanly transition to natural idle stance + smooth real-time turning!
-                            if self.p2_last_moving {
-                                self.natives.clear_ped_tasks_immediately(self.p2_ped);
-                                self.p2_last_moving = false;
-                                self.p2_last_task_target = None;
-                            }
-                            let cur_h = self.natives.get_entity_heading(self.p2_ped);
-                            let next_h = lerp_angle_rad(cur_h, rp.heading, 0.32);
-                            self.natives.set_entity_heading(self.p2_ped, next_h);
-                        }
-                    }
-
-                    if rp.weapon_hash != 0 && rp.weapon_hash != self.p2_last_weapon {
-                        self.natives
-                            .set_current_ped_weapon(self.p2_ped, rp.weapon_hash);
-                        self.p2_last_weapon = rp.weapon_hash;
-                    }
-                }
-
-                if self.p2_ped_blip != 0 && self.natives.does_blip_exist(self.p2_ped_blip) {
-                    if let Some(c) = self.natives.get_entity_coords(self.p2_ped) {
-                        self.natives.blip_set_coords(self.p2_ped_blip, c);
-                    }
-                }
+        if self.p2_ped_blip != 0 && self.natives.does_blip_exist(self.p2_ped_blip) {
+            if let Some(c) = self.natives.get_entity_coords(self.p2_ped) {
+                self.natives.blip_set_coords(self.p2_ped_blip, c);
             }
         }
     }
 
     fn despawn_player2(&mut self, events: &mut Vec<String>) {
         self.p2_ped_spawner.cancel(self.base, &self.natives);
-        self.p2_veh_spawner.cancel(self.base, &self.natives);
         self.p2_perschar_job = None;
         self.p2_ident.reset();
         self.p2_perschar_unavail = None;
@@ -2663,33 +2749,19 @@ impl EngineRuntime {
             removed |= !self.p2_is_perschar && self.natives.does_entity_exist(self.p2_ped);
             self.release_p2_ped();
         } else {
+            self.unlock_p2_perschar();
             self.p2_last_applied_outfit = None;
             if self.p2_ped_blip != 0 {
                 self.natives.remove_blip(&mut self.p2_ped_blip);
             }
+            self.reset_p2_anim_state();
         }
-        if self.p2_veh_blip != 0 {
-            self.natives.remove_blip(&mut self.p2_veh_blip);
-        }
-        if self.p2_veh.is_valid() {
-            if self.natives.does_entity_exist(self.p2_veh) {
-                let me = self.natives.player_ped_id();
-                let inside = me.is_valid()
-                    && self.natives.is_ped_in_any_vehicle(me)
-                    && self.natives.get_vehicle_ped_is_using(me) == self.p2_veh;
-                if !inside {
-                    // (If we are sitting in it, leave the car to us.)
-                    self.natives.delete_vehicle(self.p2_veh);
-                    removed = true;
-                }
-            }
-            self.p2_veh = Entity::NONE;
-            self.p2_veh_model_key = 0;
-        }
-        self.p2_veh_remote_id = 0;
-        self.p2_veh_pending_id = 0;
-        if removed {
-            events.push("Peer disconnected — cleaned up Player 2 entities & blips.".to_string());
+        let me = self.natives.player_ped_id();
+        let had_world = self.world_sync.stats().synced_vehicles > 0
+            || self.world_sync.stats().synced_peds > 0;
+        self.world_sync.on_disconnect(self.base, &self.natives, me);
+        if removed || had_world {
+            events.push("Peer disconnected — cleaned up Player 2 & synced world entities.".to_string());
         }
     }
 }
@@ -2720,14 +2792,6 @@ fn attach_blip(
 
 pub fn build_local_player_packet(seq: u32, tick_ms: u32, sh: &SharedBridge) -> PlayerState {
     if sh.has_live_player {
-        let mut flags = if sh.local_in_vehicle {
-            FLAG_IN_VEHICLE
-        } else {
-            FLAG_ON_FOOT
-        };
-        if !sh.local_in_vehicle && sh.local_speed > 4.8 {
-            flags |= FLAG_SPRINTING;
-        }
         PlayerState {
             seq,
             tick_ms,
@@ -2735,12 +2799,16 @@ pub fn build_local_player_packet(seq: u32, tick_ms: u32, sh: &SharedBridge) -> P
             vel: sh.local_vel,
             heading: sh.local_heading,
             speed: sh.local_speed,
-            flags,
+            flags: sh.local_flags,
             weapon_hash: sh.local_weapon_hash,
             model_key: sh.local_model_key,
             char_hash: sh.local_char_hash,
-            health: 200,
-            max_health: 200,
+            health: sh.local_health,
+            max_health: sh.local_max_health,
+            aim_target: sh.local_aim_target,
+            shot_seq: sh.local_shot_seq,
+            veh_net_id: sh.local_veh_net_id,
+            seat_index: sh.local_seat_index,
         }
     } else {
         PlayerState {

@@ -13,7 +13,7 @@ mod world_sync;
 use coop_proto::config::{sanitize_player_name, CoopConfig, LogLevel, Role};
 use coop_proto::hash::char_display_name;
 use coop_proto::packet::{
-    OutfitSync, Packet, PeerSaveRestore, PlayerState, ProfileSync, VehicleState, WorldState,
+    OutfitSync, Packet, PeerSaveRestore, PlayerState, ProfileSync, VehicleState,
 };
 use coop_proto::savesync::{self, SaveServer};
 use coop_proto::upnp::{self, MappingGuardInfo};
@@ -262,6 +262,8 @@ fn stop_transport(
         sh.remote_vehicle = None;
         sh.remote_profile = None;
         sh.remote_outfit = None;
+        sh.inbound_world = Default::default();
+        sh.outbound_world.clear();
     }
     log.info("Transport STOPPED (offline).");
 }
@@ -743,15 +745,17 @@ fn run_worker() {
                 sh.remote_vehicle = None;
                 sh.remote_profile = None;
                 sh.remote_outfit = None;
+                sh.inbound_world = Default::default();
             }
         }
 
         // 6. 60 Hz bidirectional state tick + adaptive interpolation + Host P2 auto-save flush
         if now.duration_since(last_tick) >= Duration::from_millis(16) {
             last_tick = now;
-            let sampled_remote = jitter.sample(elapsed_ms);
+            // Read-only peek on net thread so ONLY the game script thread drives `sample_for_game_frame()`!
+            let sampled_remote = jitter.peek_latest();
             let sampled_veh = veh_jitter
-                .sample(elapsed_ms)
+                .peek_latest()
                 .or_else(|| peer.as_ref().and_then(|p| p.last_vehicle.clone()));
             let want_outfit_hb =
                 peer.is_some() && now.duration_since(last_outfit_heartbeat) >= Duration::from_secs(3);
@@ -1516,6 +1520,12 @@ fn handle_packet(
                         p.host_save_dirty = true;
                     }
                     veh_jitter.push(elapsed_ms, v.clone());
+                    if let Ok(mut sh) = SHARED.lock() {
+                        if sh.inbound_world.vehicle_states.len() >= 64 {
+                            sh.inbound_world.vehicle_states.remove(0);
+                        }
+                        sh.inbound_world.vehicle_states.push((elapsed_ms, v.clone()));
+                    }
                     p.last_vehicle = Some(v);
                 }
             }
@@ -1662,6 +1672,7 @@ fn handle_packet(
                     sh.remote_vehicle = None;
                     sh.remote_profile = None;
                     sh.remote_outfit = None;
+                    sh.inbound_world = Default::default();
                 }
             }
         }
@@ -1737,13 +1748,21 @@ fn handle_packet(
                                 ));
                             }
                             Packet::VehicleRegistryBatch { seq, tick_ms, vehicles } => {
+                                let _ = tick_ms;
+                                if sh.inbound_world.vehicle_batches.len() >= 12 {
+                                    sh.inbound_world.vehicle_batches.remove(0);
+                                }
                                 sh.inbound_world.vehicle_batches.push((
-                                    seq as u64, tick_ms, vehicles
+                                    elapsed_ms, seq, vehicles
                                 ));
                             }
                             Packet::WorldPedsBatch { seq, tick_ms, peds } => {
+                                let _ = tick_ms;
+                                if sh.inbound_world.ped_batches.len() >= 12 {
+                                    sh.inbound_world.ped_batches.remove(0);
+                                }
                                 sh.inbound_world.ped_batches.push((
-                                    seq as u64, tick_ms, peds
+                                    elapsed_ms, seq, peds
                                 ));
                             }
                             Packet::WorldEvent(ev) => {
@@ -1940,8 +1959,11 @@ fn reload_config_live(
 fn resync_peer(jitter: &mut RemotePlayerBuf, veh_jitter: &mut RemoteVehicleBuf, log: &mut Logger) {
     jitter.clear();
     veh_jitter.clear();
-    log.info("Resync: cleared Player 2 playback buffers");
-    overlay::set_toast("Player 2 resynced");
+    if let Ok(mut sh) = SHARED.lock() {
+        sh.engine_cmds.push(MenuCommand::ResyncPeer);
+    }
+    log.info("Resync: cleared Player 2 & world vehicle playback buffers");
+    overlay::set_toast("Player 2 & synced vehicles resynced");
 }
 
 fn json_escape(s: &str) -> String {

@@ -837,12 +837,13 @@ fn synthesize_anchored_state(
                     char_hash: 0,
                     health: 200,
                     max_health: 200,
+                    ..PlayerState::default()
                 };
                 let v = VehicleState {
                     seq,
                     tick_ms,
                     net_id: 2,
-                    owner_is_joiner: false,
+                    owner_is_joiner: true,
                     lease_epoch: 1,
                     model_key: car_key,
                     pos: car_home,
@@ -855,6 +856,7 @@ fn synthesize_anchored_state(
                     occupied: false,
                     veh_flags: VEH_FLAG_ENGINE_ON,
                     health: 1000,
+                    ..VehicleState::default()
                 };
                 (p, Some(v), "walking on foot (car parked nearby)")
             } else if cycle < 18.0 {
@@ -882,12 +884,13 @@ fn synthesize_anchored_state(
                     char_hash: 0,
                     health: 200,
                     max_health: 200,
+                    ..PlayerState::default()
                 };
                 let v = VehicleState {
                     seq,
                     tick_ms,
                     net_id: 2,
-                    owner_is_joiner: false,
+                    owner_is_joiner: true,
                     lease_epoch: 1,
                     model_key: car_key,
                     pos: car_home,
@@ -900,6 +903,7 @@ fn synthesize_anchored_state(
                     occupied: false,
                     veh_flags: VEH_FLAG_ENGINE_ON,
                     health: 1000,
+                    ..VehicleState::default()
                 };
                 (p, Some(v), "walking over to personal car")
             } else if cycle < 32.0 {
@@ -938,6 +942,9 @@ fn synthesize_anchored_state(
                     char_hash: 0,
                     health: 200,
                     max_health: 200,
+                    veh_net_id: 2,
+                    seat_index: -1,
+                    ..PlayerState::default()
                 };
                 let v = VehicleState {
                     seq,
@@ -949,6 +956,7 @@ fn synthesize_anchored_state(
                     pos,
                     vel,
                     rot: [0.0, 0.0, heading],
+                    ang_vel: [0.0, 0.0, da],
                     heading,
                     speed,
                     steer: 0.30,
@@ -984,12 +992,13 @@ fn synthesize_anchored_state(
                     char_hash: 0,
                     health: 200,
                     max_health: 200,
+                    ..PlayerState::default()
                 };
                 let v = VehicleState {
                     seq,
                     tick_ms,
                     net_id: 2,
-                    owner_is_joiner: false,
+                    owner_is_joiner: true,
                     lease_epoch: 1,
                     model_key: car_key,
                     pos: car_home,
@@ -1002,6 +1011,7 @@ fn synthesize_anchored_state(
                     occupied: false,
                     veh_flags: VEH_FLAG_ENGINE_ON,
                     health: 1000,
+                    ..VehicleState::default()
                 };
                 (p, Some(v), "parked & walking back to you")
             }
@@ -1045,12 +1055,13 @@ fn synthesize_anchored_state(
                 char_hash: 0,
                 health: 200,
                 max_health: 200,
+                ..PlayerState::default()
             };
             let v = VehicleState {
                 seq,
                 tick_ms,
                 net_id: 2,
-                owner_is_joiner: false,
+                owner_is_joiner: true,
                 lease_epoch: 1,
                 model_key: car_key,
                 pos: car_home,
@@ -1063,6 +1074,7 @@ fn synthesize_anchored_state(
                 occupied: false,
                 veh_flags: VEH_FLAG_ENGINE_ON,
                 health: 1000,
+                ..VehicleState::default()
             };
             (p, Some(v), "following behind you (car parked)")
         }
@@ -1085,12 +1097,13 @@ fn synthesize_anchored_state(
                 char_hash: 0,
                 health: 200,
                 max_health: 200,
+                ..PlayerState::default()
             };
             let v = VehicleState {
                 seq,
                 tick_ms,
                 net_id: 2,
-                owner_is_joiner: false,
+                owner_is_joiner: true,
                 lease_epoch: 1,
                 model_key: car_key,
                 pos: car_home,
@@ -1103,6 +1116,7 @@ fn synthesize_anchored_state(
                 occupied: false,
                 veh_flags: VEH_FLAG_ENGINE_ON,
                 health: 1000,
+                ..VehicleState::default()
             };
             (p, Some(v), "orbiting on foot (car parked)")
         }
@@ -1129,12 +1143,13 @@ fn synthesize_anchored_state(
                 char_hash: 0,
                 health: 200,
                 max_health: 200,
+                ..PlayerState::default()
             };
             let v = VehicleState {
                 seq,
                 tick_ms,
                 net_id: 2,
-                owner_is_joiner: false,
+                owner_is_joiner: true,
                 lease_epoch: 1,
                 model_key: car_key,
                 pos: car_home,
@@ -1147,6 +1162,7 @@ fn synthesize_anchored_state(
                 occupied: false,
                 veh_flags: VEH_FLAG_ENGINE_ON,
                 health: 1000,
+                ..VehicleState::default()
             };
             (p, Some(v), "walking sidewalk (car parked)")
         }
@@ -1175,6 +1191,9 @@ fn synthesize_anchored_state(
                 char_hash: 0,
                 health: 200,
                 max_health: 200,
+                veh_net_id: 2,
+                seat_index: -1,
+                ..PlayerState::default()
             };
             let v = VehicleState {
                 seq,
@@ -1186,6 +1205,7 @@ fn synthesize_anchored_state(
                 pos,
                 vel,
                 rot: [0.0, 0.0, heading],
+                ang_vel: [0.0, 0.0, omega],
                 heading,
                 speed,
                 steer: 0.35,

@@ -56,13 +56,6 @@ impl RemotePlayerBuf {
         BUFFERS.lock().ok().and_then(|b| b.player.peek_latest())
     }
 
-    pub fn sample(&mut self, now_ms: u64) -> Option<PlayerState> {
-        BUFFERS
-            .lock()
-            .ok()
-            .and_then(|mut b| b.player.sample(now_ms))
-    }
-
     pub fn stats(&self) -> BufferStats {
         BUFFERS
             .lock()
@@ -93,13 +86,6 @@ impl RemoteVehicleBuf {
 
     pub fn peek_latest(&self) -> Option<VehicleState> {
         BUFFERS.lock().ok().and_then(|b| b.vehicle.peek_latest())
-    }
-
-    pub fn sample(&mut self, now_ms: u64) -> Option<VehicleState> {
-        BUFFERS
-            .lock()
-            .ok()
-            .and_then(|mut b| b.vehicle.sample(now_ms))
     }
 }
 

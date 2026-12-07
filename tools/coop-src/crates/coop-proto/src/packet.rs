@@ -3,8 +3,8 @@ use crate::PROTOCOL_VERSION;
 const MAGIC: &[u8; 4] = b"LRPC";
 const MAX_STRING_BYTES: usize = 160;
 const MAX_WORN_ITEMS: usize = 48;
-pub const MAX_BATCH_VEHICLES: usize = 16;
-pub const MAX_BATCH_PEDS: usize = 20;
+pub const MAX_BATCH_VEHICLES: usize = 14;
+pub const MAX_BATCH_PEDS: usize = 16;
 
 pub const FLAG_ON_FOOT: u32 = 1 << 0;
 pub const FLAG_IN_VEHICLE: u32 = 1 << 1;
@@ -13,6 +13,11 @@ pub const FLAG_FIRING: u32 = 1 << 3;
 pub const FLAG_SPRINTING: u32 = 1 << 4;
 pub const FLAG_CROUCHING: u32 = 1 << 5;
 pub const FLAG_DEAD: u32 = 1 << 6;
+pub const FLAG_JUMPING: u32 = 1 << 7;
+pub const FLAG_FALLING: u32 = 1 << 8;
+pub const FLAG_IN_COVER: u32 = 1 << 9;
+pub const FLAG_RAGDOLL: u32 = 1 << 10;
+pub const FLAG_RELOADING: u32 = 1 << 11;
 pub const FLAG_SIMULATED: u32 = 1 << 31;
 
 pub const VEH_FLAG_ENGINE_ON: u8 = 1 << 0;
@@ -27,6 +32,9 @@ pub const PED_FLAG_IN_VEHICLE: u8 = 1 << 1;
 pub const PED_FLAG_COMBAT: u8 = 1 << 2;
 pub const PED_FLAG_COP: u8 = 1 << 3;
 pub const PED_FLAG_SPRINTING: u8 = 1 << 4;
+pub const PED_FLAG_AIMING: u8 = 1 << 5;
+pub const PED_FLAG_FIRING: u8 = 1 << 6;
+pub const PED_FLAG_CROUCHING: u8 = 1 << 7;
 
 /// Sentinel `seat_index` meaning the sender ped is NOT seated inside this vehicle.
 pub const SEAT_NONE: i8 = -128;
@@ -45,6 +53,10 @@ pub struct PlayerState {
     pub char_hash: u32, // 0x072B3FF4 Jason, 0xD058819F Lucia, or 0 for NPC/custom
     pub health: u16,
     pub max_health: u16,
+    pub aim_target: [f32; 3],
+    pub shot_seq: u16,
+    pub veh_net_id: u32,
+    pub seat_index: i8,
 }
 
 impl Default for PlayerState {
@@ -62,6 +74,10 @@ impl Default for PlayerState {
             char_hash: 0,
             health: 200,
             max_health: 200,
+            aim_target: [0.0, 0.0, 0.0],
+            shot_seq: 0,
+            veh_net_id: 0,
+            seat_index: SEAT_NONE,
         }
     }
 }
@@ -77,6 +93,7 @@ pub struct VehicleState {
     pub pos: [f32; 3],
     pub vel: [f32; 3],
     pub rot: [f32; 3],
+    pub ang_vel: [f32; 3],
     pub heading: f32,
     pub speed: f32,
     pub steer: f32,
@@ -98,6 +115,7 @@ impl Default for VehicleState {
             pos: [0.0, 0.0, 0.0],
             vel: [0.0, 0.0, 0.0],
             rot: [0.0, 0.0, 0.0],
+            ang_vel: [0.0, 0.0, 0.0],
             heading: 0.0,
             speed: 0.0,
             steer: 0.0,
@@ -122,6 +140,7 @@ pub struct NetPedState {
     pub ped_flags: u8,
     pub veh_net_id: u32,
     pub seat_index: i8,
+    pub aim_target: [f32; 3],
 }
 
 impl Default for NetPedState {
@@ -138,6 +157,7 @@ impl Default for NetPedState {
             ped_flags: 0,
             veh_net_id: 0,
             seat_index: SEAT_NONE,
+            aim_target: [0.0, 0.0, 0.0],
         }
     }
 }
@@ -423,6 +443,11 @@ impl Packet {
                 buf.extend_from_slice(&s.char_hash.to_le_bytes());
                 buf.extend_from_slice(&s.health.to_le_bytes());
                 buf.extend_from_slice(&s.max_health.to_le_bytes());
+                // v4 combat/animation & shared-ride seating tail (19 bytes)
+                write_f32_array(&mut buf, &s.aim_target);
+                buf.extend_from_slice(&s.shot_seq.to_le_bytes());
+                buf.extend_from_slice(&s.veh_net_id.to_le_bytes());
+                buf.push(s.seat_index as u8);
             }
             Packet::VehicleState(v) => {
                 buf.push(6);
@@ -678,20 +703,33 @@ impl Packet {
                 seq: r.read_u32()?,
                 sent_us: r.read_u64()?,
             }),
-            5 => Ok(Packet::PlayerState(PlayerState {
-                seq: r.read_u32()?,
-                tick_ms: r.read_u32()?,
-                pos: r.read_f32x3()?,
-                vel: r.read_f32x3()?,
-                heading: r.read_f32()?,
-                speed: r.read_f32()?,
-                flags: r.read_u32()?,
-                weapon_hash: r.read_u32()?,
-                model_key: r.read_u64()?,
-                char_hash: r.read_u32()?,
-                health: if r.remaining() >= 4 { r.read_u16()? } else { 200 },
-                max_health: if r.remaining() >= 2 { r.read_u16()? } else { 200 },
-            })),
+            5 => {
+                let mut st = PlayerState {
+                    seq: r.read_u32()?,
+                    tick_ms: r.read_u32()?,
+                    pos: r.read_f32x3()?,
+                    vel: r.read_f32x3()?,
+                    heading: r.read_f32()?,
+                    speed: r.read_f32()?,
+                    flags: r.read_u32()?,
+                    weapon_hash: r.read_u32()?,
+                    model_key: r.read_u64()?,
+                    char_hash: r.read_u32()?,
+                    health: if r.remaining() >= 4 { r.read_u16()? } else { 200 },
+                    max_health: if r.remaining() >= 2 { r.read_u16()? } else { 200 },
+                    aim_target: [0.0, 0.0, 0.0],
+                    shot_seq: 0,
+                    veh_net_id: 0,
+                    seat_index: SEAT_NONE,
+                };
+                if r.remaining() >= 19 {
+                    st.aim_target = r.read_f32x3()?;
+                    st.shot_seq = r.read_u16()?;
+                    st.veh_net_id = r.read_u32()?;
+                    st.seat_index = r.read_u8()? as i8;
+                }
+                Ok(Packet::PlayerState(st))
+            }
             6 => Ok(Packet::VehicleState(read_vehicle_state(&mut r)?)),
             7 => Ok(Packet::WorldState(WorldState {
                 hour: r.read_u8()?,
@@ -880,10 +918,20 @@ fn write_vehicle_state(buf: &mut Vec<u8>, v: &VehicleState) {
     buf.push(u8::from(v.occupied));
     buf.push(v.veh_flags);
     buf.extend_from_slice(&v.health.to_le_bytes());
+    // Compact 6-byte fixed-point angular velocity (milliradians/sec, ±32.767 rad/s)
+    // keeps 14-vehicle batches strictly under 1200 bytes.
+    for &w in &v.ang_vel {
+        let q = if w.is_finite() {
+            (w * 1000.0).round().clamp(-32767.0, 32767.0) as i16
+        } else {
+            0i16
+        };
+        buf.extend_from_slice(&q.to_le_bytes());
+    }
 }
 
 fn read_vehicle_state(r: &mut Reader<'_>) -> Result<VehicleState, DecodeError> {
-    Ok(VehicleState {
+    let mut v = VehicleState {
         seq: r.read_u32()?,
         tick_ms: r.read_u32()?,
         net_id: r.read_u32()?,
@@ -893,6 +941,7 @@ fn read_vehicle_state(r: &mut Reader<'_>) -> Result<VehicleState, DecodeError> {
         pos: r.read_f32x3()?,
         vel: r.read_f32x3()?,
         rot: r.read_f32x3()?,
+        ang_vel: [0.0, 0.0, 0.0],
         heading: r.read_f32()?,
         speed: r.read_f32()?,
         steer: r.read_f32()?,
@@ -900,7 +949,14 @@ fn read_vehicle_state(r: &mut Reader<'_>) -> Result<VehicleState, DecodeError> {
         occupied: r.read_u8()? != 0,
         veh_flags: r.read_u8()?,
         health: r.read_u16()?,
-    })
+    };
+    if r.remaining() >= 6 {
+        let wx = (r.read_u16()? as i16) as f32 / 1000.0;
+        let wy = (r.read_u16()? as i16) as f32 / 1000.0;
+        let wz = (r.read_u16()? as i16) as f32 / 1000.0;
+        v.ang_vel = [wx, wy, wz];
+    }
+    Ok(v)
 }
 
 fn write_net_ped(buf: &mut Vec<u8>, p: &NetPedState) {
@@ -915,21 +971,41 @@ fn write_net_ped(buf: &mut Vec<u8>, p: &NetPedState) {
     buf.push(p.ped_flags);
     buf.extend_from_slice(&p.veh_net_id.to_le_bytes());
     buf.push(p.seat_index as u8);
+    if (p.ped_flags & (PED_FLAG_AIMING | PED_FLAG_FIRING)) != 0 {
+        write_f32_array(buf, &p.aim_target);
+    }
 }
 
 fn read_net_ped(r: &mut Reader<'_>) -> Result<NetPedState, DecodeError> {
+    let net_id = r.read_u32()?;
+    let model_key = r.read_u64()?;
+    let pos = r.read_f32x3()?;
+    let vel = r.read_f32x3()?;
+    let heading = r.read_f32()?;
+    let speed = r.read_f32()?;
+    let health = r.read_u16()?;
+    let weapon_hash = r.read_u32()?;
+    let ped_flags = r.read_u8()?;
+    let veh_net_id = r.read_u32()?;
+    let seat_index = r.read_u8()? as i8;
+    let aim_target = if (ped_flags & (PED_FLAG_AIMING | PED_FLAG_FIRING)) != 0 {
+        r.read_f32x3()?
+    } else {
+        [0.0, 0.0, 0.0]
+    };
     Ok(NetPedState {
-        net_id: r.read_u32()?,
-        model_key: r.read_u64()?,
-        pos: r.read_f32x3()?,
-        vel: r.read_f32x3()?,
-        heading: r.read_f32()?,
-        speed: r.read_f32()?,
-        health: r.read_u16()?,
-        weapon_hash: r.read_u32()?,
-        ped_flags: r.read_u8()?,
-        veh_net_id: r.read_u32()?,
-        seat_index: r.read_u8()? as i8,
+        net_id,
+        model_key,
+        pos,
+        vel,
+        heading,
+        speed,
+        health,
+        weapon_hash,
+        ped_flags,
+        veh_net_id,
+        seat_index,
+        aim_target,
     })
 }
 
@@ -1134,6 +1210,7 @@ mod tests {
                     pos: [-2100.0, -5450.0, 5.0],
                     vel: [12.0, 4.0, 0.0],
                     rot: [0.01, 0.0, 0.8],
+                    ang_vel: [0.0, 0.0, 0.25],
                     heading: 0.8,
                     speed: 12.6,
                     steer: -0.15,
@@ -1155,9 +1232,10 @@ mod tests {
                     speed: 2.3,
                     health: 200,
                     weapon_hash: 0x1B06_D571,
-                    ped_flags: PED_FLAG_COP | PED_FLAG_COMBAT,
+                    ped_flags: PED_FLAG_COP | PED_FLAG_COMBAT | PED_FLAG_AIMING,
                     veh_net_id: 0,
                     seat_index: SEAT_NONE,
+                    aim_target: [-2080.0, -5430.0, 6.0],
                 }],
             },
             Packet::WorldEvent(WorldEvent::CrimeReport {
@@ -1233,5 +1311,75 @@ mod tests {
         let len_at = 6 + 8 + 4;
         bytes[len_at..len_at + 2].copy_from_slice(&5000u16.to_le_bytes());
         assert!(Packet::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn player_combat_fields_and_max_batches_stay_under_mtu() {
+        let ps = PlayerState {
+            seq: 42,
+            tick_ms: 12345,
+            pos: [-2100.0, -5450.0, 5.2],
+            vel: [1.5, -0.5, 0.0],
+            heading: 1.2,
+            speed: 1.58,
+            flags: FLAG_ON_FOOT | FLAG_AIMING | FLAG_FIRING | FLAG_CROUCHING,
+            weapon_hash: 0x1B06_D571,
+            model_key: model_key("player_story000_00"),
+            char_hash: CHAR_JASON,
+            health: 175,
+            max_health: 200,
+            aim_target: [-2060.0, -5410.0, 6.5],
+            shot_seq: 9,
+            veh_net_id: 14,
+            seat_index: 0,
+        };
+        let bytes = Packet::PlayerState(ps.clone()).encode();
+        assert!(bytes.len() < 120, "player packet {} bytes", bytes.len());
+        assert_eq!(Packet::decode(&bytes).unwrap(), Packet::PlayerState(ps));
+
+        // Legacy player packet without the 19-byte v4 combat tail still decodes cleanly.
+        let legacy = &bytes[..bytes.len() - 19];
+        match Packet::decode(legacy).expect("legacy player decode") {
+            Packet::PlayerState(d) => {
+                assert_eq!(d.aim_target, [0.0, 0.0, 0.0]);
+                assert_eq!(d.shot_seq, 0);
+                assert_eq!(d.veh_net_id, 0);
+                assert_eq!(d.seat_index, SEAT_NONE);
+            }
+            other => panic!("unexpected {:?}", other),
+        }
+
+        // Max-size vehicle batch (14 vehicles) must stay under 1200-byte MTU.
+        let max_vehs = Packet::VehicleRegistryBatch {
+            seq: 100,
+            tick_ms: 99_000,
+            vehicles: (0..MAX_BATCH_VEHICLES)
+                .map(|i| VehicleState {
+                    net_id: (i as u32) + 2,
+                    ang_vel: [0.01, -0.02, 0.5],
+                    ..VehicleState::default()
+                })
+                .collect(),
+        };
+        let vb = max_vehs.encode();
+        assert!(vb.len() < 1200, "max vehicle batch {} bytes", vb.len());
+        assert_eq!(Packet::decode(&vb).unwrap(), max_vehs);
+
+        // Max-size ped batch (16 combat peds ALL aiming/firing with aim_target) must stay under 1200 bytes.
+        let max_peds = Packet::WorldPedsBatch {
+            seq: 101,
+            tick_ms: 99_050,
+            peds: (0..MAX_BATCH_PEDS)
+                .map(|i| NetPedState {
+                    net_id: (i as u32) + 1,
+                    ped_flags: PED_FLAG_COP | PED_FLAG_AIMING | PED_FLAG_FIRING,
+                    aim_target: [10.0, 20.0, 3.0],
+                    ..NetPedState::default()
+                })
+                .collect(),
+        };
+        let pb = max_peds.encode();
+        assert!(pb.len() < 1200, "max ped batch {} bytes", pb.len());
+        assert_eq!(Packet::decode(&pb).unwrap(), max_peds);
     }
 }

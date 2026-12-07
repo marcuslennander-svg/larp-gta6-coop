@@ -177,3 +177,174 @@ int32_t seh_wallet_set_bucket(uint64_t base, uint32_t bucket_hash, int64_t targe
         return 0;
     }
 }
+
+/* =========================================================================
+ * Direct RAGE 9 Spatial-Grid Enumerators (GTA VI Xbox v1.0.2.1, 0x6AF783D4)
+ * ========================================================================= */
+
+#define EXPECTED_PE_TIMESTAMP 0x6AF783D4u
+
+typedef struct {
+    uint64_t a;
+    uint64_t b;
+} EntityC;
+
+typedef struct {
+    uint64_t node_ptr;
+    float dist_sq;
+    uint32_t pad;
+} SpatialResultC;
+
+typedef struct __declspec(align(16)) {
+    float x, y, z, w;
+} RageVec4C;
+
+typedef int32_t (*QuerySpatialArrayFn)(void* grid, const RageVec4C* pos, float radius, SpatialResultC* out, int32_t max_n, uint8_t flag);
+typedef uint64_t (*VehResolveFn)(uint64_t raw);
+typedef void (*EntityMakeHandleFn)(uint64_t ent_ptr, EntityC* out_handle, int32_t mode);
+
+uint32_t seh_get_pe_timestamp(uint64_t base) {
+    if (!base || !is_readable(base, 0x200)) return 0;
+    __try {
+        const uint8_t* p = (const uint8_t*)base;
+        if (p[0] != 'M' || p[1] != 'Z') return 0;
+        uint32_t e_lfanew = *(const uint32_t*)(p + 0x3C);
+        if (e_lfanew > 0x4000 || !is_readable(base + e_lfanew, 24)) return 0;
+        const uint8_t* pe = p + e_lfanew;
+        if (pe[0] != 'P' || pe[1] != 'E' || pe[2] != 0 || pe[3] != 0) return 0;
+        return *(const uint32_t*)(pe + 8);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+static void partial_sort_spatial(SpatialResultC* arr, int32_t n, int32_t k) {
+    if (k > n) k = n;
+    for (int32_t i = 0; i < k; i++) {
+        int32_t best = i;
+        for (int32_t j = i + 1; j < n; j++) {
+            if (arr[j].dist_sq < arr[best].dist_sq) {
+                best = j;
+            }
+        }
+        if (best != i) {
+            SpatialResultC tmp = arr[i];
+            arr[i] = arr[best];
+            arr[best] = tmp;
+        }
+    }
+}
+
+static int entity_list_contains(const EntityC* arr, int32_t count, EntityC e) {
+    for (int32_t i = 0; i < count; i++) {
+        if (arr[i].a == e.a && arr[i].b == e.b) return 1;
+    }
+    return 0;
+}
+
+int32_t seh_enum_vehicles_in_radius(
+    uint64_t base,
+    float x,
+    float y,
+    float z,
+    float radius,
+    EntityC* out,
+    int32_t max_out
+) {
+    if (!base || !out || max_out <= 0 || radius <= 0.0f) return -1;
+    if (seh_get_pe_timestamp(base) != EXPECTED_PE_TIMESTAMP) return -1;
+    if (max_out > 64) max_out = 64;
+    __try {
+        if (!is_readable(base + 0x0A9EC940ULL, 8)) return -1;
+        void* grid = *(void* const*)(base + 0x0A9EC940ULL);
+        if (!grid || !is_readable((uint64_t)grid, 0x40)) return -1;
+
+        RageVec4C pos = { x, y, z, 0.0f };
+        SpatialResultC raw[128];
+        QuerySpatialArrayFn query_fn = (QuerySpatialArrayFn)(base + 0x04F8D270ULL);
+        int32_t found = query_fn(grid, &pos, radius, raw, 128, 0);
+        if (found <= 0) return 0;
+        if (found > 128) found = 128;
+
+        /* Sort nearest entries first BEFORE allocating/resolving script handles */
+        int32_t inspect = max_out + 8;
+        if (inspect > found) inspect = found;
+        partial_sort_spatial(raw, found, inspect);
+
+        VehResolveFn resolve_veh = (VehResolveFn)(base + 0x05310CD0ULL);
+        EntityMakeHandleFn make_handle = (EntityMakeHandleFn)(base + 0x01FBBAC0ULL);
+
+        float r2 = radius * radius;
+        int32_t written = 0;
+        for (int32_t i = 0; i < inspect && written < max_out; i++) {
+            if (raw[i].dist_sq > r2) continue;
+            uint64_t node = raw[i].node_ptr;
+            if (node < 0x10000ULL + 0x6F4ULL) continue;
+            if (!is_readable(node - 0x6F4ULL, 8)) continue;
+            uint64_t raw_ptr = *(const uint64_t*)(node - 0x6F4ULL);
+            if (!raw_ptr) continue;
+            uint64_t veh = resolve_veh(raw_ptr);
+            if (veh < 0x10000ULL) continue;
+            EntityC ent = { 0, 0 };
+            make_handle(veh, &ent, 2);
+            if ((ent.a != 0 || ent.b != 0) && !entity_list_contains(out, written, ent)) {
+                out[written++] = ent;
+            }
+        }
+        return written;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int32_t seh_enum_peds_in_radius(
+    uint64_t base,
+    float x,
+    float y,
+    float z,
+    float radius,
+    EntityC* out,
+    int32_t max_out
+) {
+    if (!base || !out || max_out <= 0 || radius <= 0.0f) return -1;
+    if (seh_get_pe_timestamp(base) != EXPECTED_PE_TIMESTAMP) return -1;
+    if (max_out > 64) max_out = 64;
+    __try {
+        if (!is_readable(base + 0x0AB72E08ULL, 8)) return -1;
+        void* grid = *(void* const*)(base + 0x0AB72E08ULL);
+        if (!grid || !is_readable((uint64_t)grid, 0x40)) return -1;
+
+        RageVec4C pos = { x, y, z, 0.0f };
+        SpatialResultC raw[128];
+        QuerySpatialArrayFn query_fn = (QuerySpatialArrayFn)(base + 0x04F8D270ULL);
+        int32_t found = query_fn(grid, &pos, radius, raw, 128, 0);
+        if (found <= 0) return 0;
+        if (found > 128) found = 128;
+
+        int32_t inspect = max_out + 12;
+        if (inspect > found) inspect = found;
+        partial_sort_spatial(raw, found, inspect);
+
+        EntityMakeHandleFn make_handle = (EntityMakeHandleFn)(base + 0x002A6520ULL);
+
+        float r2 = radius * radius;
+        int32_t written = 0;
+        for (int32_t i = 0; i < inspect && written < max_out; i++) {
+            if (raw[i].dist_sq > r2) continue;
+            uint64_t node = raw[i].node_ptr;
+            if (node < 0x10000ULL + 0x20ULL) continue;
+            if (!is_readable(node - 0x20ULL, 8)) continue;
+            uint64_t ped = (*(const uint64_t*)(node - 0x20ULL)) & ~0xFULL;
+            if (ped < 0x10000ULL || !is_readable(ped + 0x30ULL, 1)) continue;
+            if (*(const uint8_t*)(ped + 0x30ULL) != 3) continue;
+            EntityC ent = { 0, 0 };
+            make_handle(ped, &ent, 2);
+            if ((ent.a != 0 || ent.b != 0) && !entity_list_contains(out, written, ent)) {
+                out[written++] = ent;
+            }
+        }
+        return written;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}

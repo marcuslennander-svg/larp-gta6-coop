@@ -78,9 +78,38 @@ extern "C" {
         target_qty: i64,
         is_wallet: i32,
     ) -> i32;
+    pub fn seh_get_pe_timestamp(base: u64) -> u32;
+    pub fn seh_enum_vehicles_in_radius(
+        base: u64,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        out: *mut Entity,
+        max_out: i32,
+    ) -> i32;
+    pub fn seh_enum_peds_in_radius(
+        base: u64,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        out: *mut Entity,
+        max_out: i32,
+    ) -> i32;
 }
 
+/// Expected PE TimeDateStamp for GTA VI Xbox Series v1.0.2.1 (`1794606036`).
+pub const EXPECTED_PE_TIMESTAMP: u32 = 0x6AF7_83D4;
+
+/// Verified RAGE 9 `CTaskGun::SetWeaponControllerType` (`0x00D16EE0`) enum constants.
+pub const WCT_AIM: u32 = 5;
+pub const WCT_FIRE: u32 = 8;
+#[allow(dead_code)]
+pub const WCT_AIM_AND_FIRE: u32 = 0x0B;
+
 // Verified GTA VI Xbox Series 1.0.2.1 (TimeDateStamp = 1794606036 / 0x6AF783D4) native IDs
+#[allow(dead_code)]
 pub mod id {
     pub const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
     pub const GET_PLAYER_INDEX: u64 = 0x26A8_372B_B81C_7A4F;
@@ -98,6 +127,17 @@ pub mod id {
     pub const FORCE_DESPAWN_PERSCHAR: u64 = 0x093C_2D78_84DF_B077;
     pub const GET_PERSCHAR_OUTFIT: u64 = 0x8213_FCAC_2369_AA2B;
     pub const SET_PERSCHAR_OUTFIT: u64 = 0x12E2_F421_D207_632D;
+    pub const RELEASE_PERSCHAR_OWNERSHIP: u64 = 0xB2A0_083F_0388_3A4B;
+    pub const TAKE_OWNERSHIP_OF_PERSCHAR: u64 = 0x57C3_23B6_CFB9_608F;
+    pub const PAUSE_PERSCHAR_SCHEDULE: u64 = 0xFDDF_BFA4_BF97_F79E;
+    pub const RESUME_PERSCHAR_SCHEDULE: u64 = 0x2C60_9278_5D4E_7007;
+    pub const LOCK_PERSCHAR_AI: u64 = 0x89D1_EBF4_98A6_4119;
+    pub const UNLOCK_PERSCHAR_AI: u64 = 0xC6A9_30DA_49A1_808C;
+    pub const DISABLE_PERSCHAR_AI: u64 = 0x418F_6437_0339_2472;
+    pub const ENABLE_PERSCHAR_AI: u64 = 0x2170_5E64_B07E_152E;
+    pub const ACTIVATE_PERSCHAR_AI: u64 = 0x687E_ADEA_B657_3D32;
+    pub const WARP_PERSCHAR_POSITION: u64 = 0x15D5_3BB6_A638_5290;
+    pub const REVIVE_PERSCHAR: u64 = 0x2EE5_1423_4497_6F73;
     pub const IS_PED_READY_TO_RENDER: u64 = 0x2730_14C3_5F43_7051;
 
     // Wardrobe & Inventory (clothes sync)
@@ -114,6 +154,10 @@ pub mod id {
     pub const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
     pub const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
     pub const GET_ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
+    pub const GET_ENTITY_SPEED_VECTOR: u64 = 0x95BE_623A_0D24_F67E;
+    pub const GET_ENTITY_ROTATION_VELOCITY: u64 = 0x9749_C5EA_51F1_FB46;
+    pub const GET_ENTITY_FORWARD_VECTOR: u64 = 0xA44F_6468_DBED_263F;
+    pub const GET_ENTITY_RIGHT_VECTOR: u64 = 0x7704_EFEB_6CA5_CF55;
     pub const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
     pub const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
     pub const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
@@ -139,20 +183,48 @@ pub mod id {
     pub const VI_CREATE_PED_ASYNC: u64 = 0x84FA_C91E_D5FE_7B56;
     pub const VI_CREATE_VEHICLE_ASYNC: u64 = 0xE964_9529_58DE_F7B3;
 
-    // Ped & Tasks & Weapons
+    // Ped & Tasks & Weapons & Combat/Animations
     pub const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF;
     pub const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
     pub const GET_CLOSEST_PED: u64 = 0x5880_7E9B_3CC5_4789;
     pub const SET_PED_DENSITY_MULTIPLIER_THIS_FRAME: u64 = 0x20E1_0293_D13A_DD21;
+    pub const SET_SCENARIO_PED_DENSITY_MULTIPLIER_A: u64 = 0x1DF5_91DA_54F2_AAC0;
+    pub const SET_SCENARIO_PED_DENSITY_MULTIPLIER_B: u64 = 0x5E3F_C767_85AA_9EBC;
     pub const SET_CREATE_RANDOM_COPS: u64 = 0xFDB2_AC92_EFD1_974D;
     pub const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
     pub const SET_PED_KEEP_TASK: u64 = 0xF043_FD10_68E2_C789;
     pub const SET_PED_FLEE_ATTRIBUTES: u64 = 0x8371_2836_8F5D_2EEC;
+    pub const SET_PED_CONFIG_FLAG: u64 = 0x40BE_3B9C_E6EC_01B3;
     pub const TASK_GO_STRAIGHT_TO_COORD: u64 = 0xB0E1_9074_2894_A84B;
     pub const CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x834C_DF67_555C_B075;
+    pub const TASK_GUN_AT_COORD: u64 = 0x40B4_9B1B_A7BD_7DB7;
+    pub const TASK_GUN_AT_COORD_TIMED: u64 = 0xE668_92DE_EDA3_D25F;
+    pub const TASK_ACHIEVE_HEADING: u64 = 0x6780_E0C2_6C46_C5C8;
+    pub const TASK_STAND_STILL: u64 = 0x126C_E6A6_6E64_1EC1;
+    pub const TASK_TURN_PED_TO_FACE_COORD: u64 = 0xF53C_7A8E_E225_6CF5;
     pub const GIVE_WEAPON_COLLECTION_TO_PED: u64 = 0x338D_A2FB_7665_FB50;
     pub const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
     pub const GET_CURRENT_PED_WEAPON: u64 = 0x465F_E2AB_C578_1BB4;
+    pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0xB974_9640_0434_A90C;
+    pub const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
+
+    // Player/Ped Aiming, Shooting & Action State Queries
+    pub const IS_PLAYER_FREE_AIMING: u64 = 0xB41E_3162_6C90_6982;
+    pub const IS_PLAYER_TARGETTING_ANYTHING: u64 = 0xF06C_A07C_B9FA_3991;
+    pub const IS_PED_TARGETTING_ANYTHING: u64 = 0x15E6_BC7F_1F29_9128;
+    pub const IS_PED_USING_GUN_TASK: u64 = 0xC7E0_7B7D_4433_1FF4;
+    pub const IS_PED_SHOOTING: u64 = 0x379E_C409_C764_E2E7;
+    pub const IS_PED_FALLING: u64 = 0xE407_0D40_4D3F_7933;
+    pub const IS_PED_JUMPING: u64 = 0x47C1_D415_A888_64AA;
+    pub const IS_PED_RAGDOLL: u64 = 0xA7E3_A4AA_B81B_1688;
+    pub const IS_PED_CROUCHED: u64 = 0x739B_A6AE_DB4E_FF39;
+    pub const SET_PED_CROUCH_MOVEMENT: u64 = 0x1F04_AC98_28A5_330A;
+
+    // Camera (for exact 3D crosshair aim target ray)
+    pub const GET_FINAL_RENDERED_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
+    pub const GET_FINAL_RENDERED_CAM_ROT: u64 = 0xA7D6_A859_FDAD_2D4A;
+    pub const GET_GAMEPLAY_CAM_COORD: u64 = 0x13D4_BE90_ACAD_1FDA;
+    pub const GET_GAMEPLAY_CAM_ROT: u64 = 0x7A22_D935_9FD9_7A42;
 
     // Vehicles
     pub const IS_PED_IN_ANY_VEHICLE: u64 = 0xE2DA_35F4_6685_4298;
@@ -164,6 +236,7 @@ pub mod id {
     pub const SET_VEHICLE_ENGINE_ON: u64 = 0x3465_D187_49B3_05EB;
     pub const SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595;
     pub const SET_VEHICLE_STEER_BIAS: u64 = 0x1611_B03C_7B25_51EE;
+    pub const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
     pub const SET_VEHICLE_SIREN: u64 = 0x1B91_07B9_A2DD_FF65;
     pub const IS_VEHICLE_SIREN_ON: u64 = 0x2BD8_340A_7E06_12F6;
     pub const SET_VEHICLE_LIGHTS: u64 = 0x6AD3_5182_9D60_F5F1;
@@ -172,6 +245,10 @@ pub mod id {
     pub const SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME: u64 = 0x03D8_4ECC_9F9C_8B14;
     pub const SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME: u64 = 0x6F1E_15F3_E06E_2BBB;
     pub const SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME: u64 = 0xC729_E2B5_0120_5689;
+    pub const SET_AMBIENT_VEH_DENSITY_EXTRA_A: u64 = 0x48E2_4B32_73B0_167D;
+    pub const SET_AMBIENT_VEH_DENSITY_EXTRA_B: u64 = 0x5500_241F_DEFF_E663;
+    pub const SET_AMBIENT_VEHICLES_ENABLED_A: u64 = 0x817D_5675_EEA9_3911;
+    pub const SET_AMBIENT_VEHICLES_ENABLED_B: u64 = 0xB1C9_2478_0BB2_BB92;
     pub const TASK_LEAVE_ANY_VEHICLE: u64 = 0xC090_DDB8_AFB2_AB20;
 
     // Map Blips
@@ -203,25 +280,42 @@ pub mod id {
 
 pub struct NativeTable {
     map: HashMap<u64, usize>,
+    base: usize,
+    spatial_ok: bool,
 }
 
+#[allow(dead_code)]
 impl NativeTable {
     /// Walks `.pdata` (`IMAGE_DIRECTORY_ENTRY_EXCEPTION`) inside the mapped `larp-image-*.dll`
     /// and extracts every RAGE 9 native handler's 64-bit ID from its `argc < 0` cold path.
     pub fn scan_image(base: usize, size: usize) -> Self {
         let mut map = HashMap::with_capacity(8192);
         let mut seen: HashMap<u64, u32> = HashMap::with_capacity(8192);
+        let spatial_ok =
+            base != 0 && unsafe { seh_get_pe_timestamp(base as u64) } == EXPECTED_PE_TIMESTAMP;
 
         if base == 0 || size < 0x1000 {
-            return Self { map };
+            return Self {
+                map,
+                base,
+                spatial_ok: false,
+            };
         }
         let img = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
         if &img[0..2] != b"MZ" {
-            return Self { map };
+            return Self {
+                map,
+                base,
+                spatial_ok: false,
+            };
         }
         let e_lfanew = u32::from_le_bytes(img[0x3C..0x40].try_into().unwrap()) as usize;
         if e_lfanew + 0x108 > size || &img[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-            return Self { map };
+            return Self {
+                map,
+                base,
+                spatial_ok: false,
+            };
         }
 
         // IMAGE_FILE_HEADER at e_lfanew + 4
@@ -234,7 +328,11 @@ impl NativeTable {
         let opt = fh + 20;
         let dd_exc = opt + 0x88;
         if dd_exc + 8 > size {
-            return Self { map };
+            return Self {
+                map,
+                base,
+                spatial_ok: false,
+            };
         }
         let pdata_rva = u32::from_le_bytes(img[dd_exc..dd_exc + 4].try_into().unwrap()) as usize;
         let pdata_size =
@@ -260,7 +358,11 @@ impl NativeTable {
         }
 
         if text_start == 0 || pdata_rva == 0 || pdata_rva + pdata_size > size {
-            return Self { map };
+            return Self {
+                map,
+                base,
+                spatial_ok: false,
+            };
         }
 
         // RUNTIME_FUNCTION is 3 x u32 (12 bytes): BeginAddress, EndAddress, UnwindInfoAddress
@@ -330,7 +432,15 @@ impl NativeTable {
             }
         }
 
-        Self { map }
+        Self {
+            map,
+            base,
+            spatial_ok,
+        }
+    }
+
+    pub fn spatial_grid_enabled(&self) -> bool {
+        self.spatial_ok
     }
 
     pub fn len(&self) -> usize {
@@ -447,6 +557,57 @@ impl NativeTable {
         );
     }
 
+    /// Takes priority-0 script ownership of a persistent protagonist and freezes its story
+    /// schedule and autonomous AI so the game never hijacks Player 2's puppet!
+    pub fn lockdown_perschar(&self, pc: Entity) {
+        if !pc.is_valid() {
+            return;
+        }
+        let _ = self.call(id::RELEASE_PERSCHAR_OWNERSHIP, &[pc.a, pc.b]);
+        let _ = self.call(id::TAKE_OWNERSHIP_OF_PERSCHAR, &[pc.a, pc.b, 0, 0]);
+        let _ = self.call(id::PAUSE_PERSCHAR_SCHEDULE, &[pc.a, pc.b]);
+        let _ = self.call(id::LOCK_PERSCHAR_AI, &[pc.a, pc.b]);
+        let _ = self.call(id::DISABLE_PERSCHAR_AI, &[pc.a, pc.b]);
+    }
+
+    /// Cleanly releases persistent protagonist lockdown BEFORE switching the local player onto it
+    /// or when Player 2 disconnects, restoring normal story behavior.
+    pub fn release_perschar_lockdown(&self, pc: Entity) {
+        if !pc.is_valid() {
+            return;
+        }
+        let _ = self.call(id::ENABLE_PERSCHAR_AI, &[pc.a, pc.b]);
+        let _ = self.call(id::UNLOCK_PERSCHAR_AI, &[pc.a, pc.b]);
+        let _ = self.call(id::ACTIVATE_PERSCHAR_AI, &[pc.a, pc.b]);
+        let _ = self.call(id::RESUME_PERSCHAR_SCHEDULE, &[pc.a, pc.b]);
+        let _ = self.call(id::RELEASE_PERSCHAR_OWNERSHIP, &[pc.a, pc.b]);
+    }
+
+    pub fn warp_perschar_position(&self, pc: Entity, pos: Vec3) {
+        if !pc.is_valid() {
+            return;
+        }
+        let p = pos.cells();
+        let _ = self.call(id::WARP_PERSCHAR_POSITION, &[pc.a, pc.b, p[0], p[1]]);
+    }
+
+    pub fn revive_perschar(&self, pc: Entity) {
+        if !pc.is_valid() {
+            return;
+        }
+        let _ = self.call(id::REVIVE_PERSCHAR, &[pc.a, pc.b]);
+    }
+
+    pub fn set_ped_config_flag(&self, ped: Entity, flag_id: i32, value: bool) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::SET_PED_CONFIG_FLAG,
+            &[ped.a, ped.b, (flag_id as u32) as u64, u64::from(value)],
+        );
+    }
+
     pub fn freeze_entity_position(&self, e: Entity, freeze: bool) {
         let _ = self.call(id::FREEZE_ENTITY_POSITION, &[e.a, e.b, u64::from(freeze)]);
     }
@@ -508,6 +669,23 @@ impl NativeTable {
             .unwrap_or(0.0)
     }
 
+    /// True RAGE 9 physics velocity vector in m/s (`relative = false` for world-space).
+    pub fn get_entity_speed_vector(&self, e: Entity, relative: bool) -> Option<Vec3> {
+        self.call(id::GET_ENTITY_SPEED_VECTOR, &[e.a, e.b, u64::from(relative)])
+            .map(|r| Vec3::from_cells(&r))
+    }
+
+    /// True RAGE 9 physics angular velocity vector in world rad/s.
+    pub fn get_entity_rotation_velocity(&self, e: Entity) -> Option<Vec3> {
+        self.call(id::GET_ENTITY_ROTATION_VELOCITY, &[e.a, e.b])
+            .map(|r| Vec3::from_cells(&r))
+    }
+
+    pub fn get_entity_forward_vector(&self, e: Entity) -> Option<Vec3> {
+        self.call(id::GET_ENTITY_FORWARD_VECTOR, &[e.a, e.b])
+            .map(|r| Vec3::from_cells(&r))
+    }
+
     pub fn set_entity_velocity(&self, e: Entity, vel: Vec3) {
         let v = vel.cells();
         let _ = self.call(id::SET_ENTITY_VELOCITY, &[e.a, e.b, v[0], v[1]]);
@@ -562,13 +740,257 @@ impl NativeTable {
     }
 
     pub fn harden_puppet_ped(&self, ped: Entity) {
+        self.reset_entity_alpha(ped);
         self.set_entity_visible(ped, true);
         self.set_entity_as_mission_entity(ped);
         self.set_entity_invincible(ped, true);
         let _ = self.call(id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped.a, ped.b, 1]);
-        let _ = self.call(id::SET_PED_KEEP_TASK, &[ped.a, ped.b, 1]);
+        // Keep-task = 0 so stale story/AI tasks don't fight our synced tasks.
+        let _ = self.call(id::SET_PED_KEEP_TASK, &[ped.a, ped.b, 0]);
         let _ = self.call(id::SET_PED_FLEE_ATTRIBUTES, &[ped.a, ped.b, 0, 0]);
+        self.set_ped_infinite_ammo_all(ped, true);
+        self.set_ped_infinite_ammo_clip(ped, true);
         let _ = self.call(id::CLEAR_PED_TASKS_IMMEDIATELY, &[ped.a, ped.b, 1, 1]);
+    }
+
+    /// Periodic watchdog re-hardening for Player 2 puppet WITHOUT clearing active driving/aiming tasks.
+    pub fn reassert_puppet_lockdown(&self, ped: Entity, alive: bool) {
+        self.reset_entity_alpha(ped);
+        self.set_entity_visible(ped, true);
+        self.set_entity_as_mission_entity(ped);
+        self.set_entity_invincible(ped, alive);
+        let _ = self.call(id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped.a, ped.b, 1]);
+        let _ = self.call(id::SET_PED_KEEP_TASK, &[ped.a, ped.b, 0]);
+        let _ = self.call(id::SET_PED_FLEE_ATTRIBUTES, &[ped.a, ped.b, 0, 0]);
+        self.set_ped_infinite_ammo_all(ped, true);
+        self.set_ped_infinite_ammo_clip(ped, true);
+    }
+
+    /// Hardens a Joiner-mirrored world NPC / traffic driver so local AI never flees or brakes/hijacks synced cars.
+    pub fn harden_mirrored_world_ped(&self, ped: Entity) {
+        self.reset_entity_alpha(ped);
+        self.set_entity_visible(ped, true);
+        self.set_entity_as_mission_entity(ped);
+        // World peds remain mortal so Joiner can fight/shoot cops & NPCs.
+        self.set_entity_invincible(ped, false);
+        let _ = self.call(id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped.a, ped.b, 1]);
+        let _ = self.call(id::SET_PED_KEEP_TASK, &[ped.a, ped.b, 0]);
+        let _ = self.call(id::SET_PED_FLEE_ATTRIBUTES, &[ped.a, ped.b, 0, 0]);
+    }
+
+    pub fn set_ped_infinite_ammo_all(&self, ped: Entity, toggle: bool) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(id::SET_PED_INFINITE_AMMO_ALL, &[ped.a, ped.b, u64::from(toggle)]);
+    }
+
+    pub fn set_ped_infinite_ammo_clip(&self, ped: Entity, toggle: bool) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(id::SET_PED_INFINITE_AMMO_CLIP, &[ped.a, ped.b, u64::from(toggle)]);
+    }
+
+    pub fn is_player_free_aiming(&self) -> bool {
+        let pidx = (self.get_player_index() as u8) as u64;
+        self.call(id::IS_PLAYER_FREE_AIMING, &[pidx])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_player_targetting_anything(&self) -> bool {
+        let pidx = (self.get_player_index() as u8) as u64;
+        self.call(id::IS_PLAYER_TARGETTING_ANYTHING, &[pidx])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_targetting_anything(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_TARGETTING_ANYTHING, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_using_gun_task(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_USING_GUN_TASK, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_shooting(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_SHOOTING, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_falling(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_FALLING, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_jumping(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_JUMPING, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_ragdoll(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_RAGDOLL, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn is_ped_crouched(&self, ped: Entity) -> bool {
+        if !ped.is_valid() {
+            return false;
+        }
+        self.call(id::IS_PED_CROUCHED, &[ped.a, ped.b])
+            .map(|r| (r[0] & 0xFF) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn set_ped_crouch_movement(&self, ped: Entity, crouch: bool, duration_ms: i32) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::SET_PED_CROUCH_MOVEMENT,
+            &[ped.a, ped.b, u64::from(crouch), (duration_ms as u32) as u64],
+        );
+    }
+
+    pub fn get_final_rendered_cam_coord(&self) -> Option<Vec3> {
+        self.call(id::GET_FINAL_RENDERED_CAM_COORD, &[])
+            .map(|r| Vec3::from_cells(&r))
+            .or_else(|| {
+                self.call(id::GET_GAMEPLAY_CAM_COORD, &[])
+                    .map(|r| Vec3::from_cells(&r))
+            })
+    }
+
+    /// Rendered camera Euler rotation in radians (ZXY order 2).
+    pub fn get_final_rendered_cam_rot(&self) -> Option<Vec3> {
+        self.call(id::GET_FINAL_RENDERED_CAM_ROT, &[2])
+            .map(|r| Vec3::from_cells(&r))
+            .or_else(|| {
+                self.call(id::GET_GAMEPLAY_CAM_ROT, &[2])
+                    .map(|r| Vec3::from_cells(&r))
+            })
+    }
+
+    /// Computes a 3D world aim point `dist_m` meters along the active rendered camera crosshair ray.
+    pub fn compute_camera_aim_target(&self, dist_m: f32) -> Option<[f32; 3]> {
+        let cam = self.get_final_rendered_cam_coord()?;
+        let rot = self.get_final_rendered_cam_rot()?;
+        if !cam.x.is_finite() || !rot.x.is_finite() || !rot.z.is_finite() {
+            return None;
+        }
+        let cos_pitch = rot.x.cos();
+        let fwd_x = -rot.z.sin() * cos_pitch;
+        let fwd_y = rot.z.cos() * cos_pitch;
+        let fwd_z = rot.x.sin();
+        Some([
+            cam.x + fwd_x * dist_m,
+            cam.y + fwd_y * dist_m,
+            cam.z + fwd_z * dist_m,
+        ])
+    }
+
+    /// Unified RAGE 9 `CTaskGun` at a 3D world coordinate (`controller_type`: `WCT_AIM=5`, `WCT_FIRE=8`).
+    pub fn task_gun_at_coord(&self, ped: Entity, target: Vec3, controller_type: u32, gun_flags: u64) {
+        if !ped.is_valid() {
+            return;
+        }
+        let t = target.cells();
+        let _ = self.call(
+            id::TASK_GUN_AT_COORD,
+            &[ped.a, ped.b, t[0], t[1], controller_type as u64, gun_flags],
+        );
+    }
+
+    pub fn task_gun_at_coord_timed(
+        &self,
+        ped: Entity,
+        target: Vec3,
+        controller_type: u32,
+        gun_flags: u64,
+        duration_sec: f32,
+    ) {
+        if !ped.is_valid() {
+            return;
+        }
+        let t = target.cells();
+        let _ = self.call(
+            id::TASK_GUN_AT_COORD_TIMED,
+            &[
+                ped.a,
+                ped.b,
+                t[0],
+                t[1],
+                controller_type as u64,
+                gun_flags,
+                duration_sec.to_bits() as u64,
+                (-1i32 as u32) as u64,
+                0,
+                0,
+            ],
+        );
+    }
+
+    pub fn task_achieve_heading(&self, ped: Entity, heading_rad: f32, timeout_ms: i32) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::TASK_ACHIEVE_HEADING,
+            &[
+                ped.a,
+                ped.b,
+                heading_rad.to_bits() as u64,
+                (timeout_ms as u32) as u64,
+            ],
+        );
+    }
+
+    pub fn task_turn_ped_to_face_coord(&self, ped: Entity, coord: Vec3, duration_ms: i32) {
+        if !ped.is_valid() {
+            return;
+        }
+        let c = coord.cells();
+        let _ = self.call(
+            id::TASK_TURN_PED_TO_FACE_COORD,
+            &[ped.a, ped.b, c[0], c[1], (duration_ms as u32) as u64],
+        );
+    }
+
+    pub fn task_stand_still(&self, ped: Entity, duration_ms: i32) {
+        if !ped.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::TASK_STAND_STILL,
+            &[ped.a, ped.b, (duration_ms as u32) as u64],
+        );
     }
 
     pub fn give_weapon_loadout_by_idx(&self, ped: Entity, idx: usize) {
@@ -688,8 +1110,28 @@ impl NativeTable {
         let _ = self.call(id::SET_VEHICLE_DOORS_LOCKED, &[veh.a, veh.b, 1]); // unlocked so players can share rides!
     }
 
+    pub fn set_vehicle_engine_on(&self, veh: Entity, on: bool, instant: bool) {
+        if !veh.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::SET_VEHICLE_ENGINE_ON,
+            &[veh.a, veh.b, u64::from(on), u64::from(instant), 0],
+        );
+    }
+
     pub fn set_vehicle_steer_bias(&self, veh: Entity, steer: f32) {
         let _ = self.call(id::SET_VEHICLE_STEER_BIAS, &[veh.a, veh.b, steer.to_bits() as u64]);
+    }
+
+    pub fn set_vehicle_forward_speed(&self, veh: Entity, speed: f32) {
+        if !veh.is_valid() {
+            return;
+        }
+        let _ = self.call(
+            id::SET_VEHICLE_FORWARD_SPEED,
+            &[veh.a, veh.b, speed.to_bits() as u64, 0],
+        );
     }
 
     pub fn get_clock_hms(&self) -> (u8, u8, u8) {
@@ -885,10 +1327,81 @@ impl NativeTable {
         let _ = self.call(id::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &[zero]);
         let _ = self.call(id::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &[zero]);
         let _ = self.call(id::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &[zero]);
+        let _ = self.call(id::SET_AMBIENT_VEH_DENSITY_EXTRA_A, &[zero]);
+        let _ = self.call(id::SET_AMBIENT_VEH_DENSITY_EXTRA_B, &[zero]);
         let _ = self.call(id::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME, &[zero]);
+        let _ = self.call(id::SET_SCENARIO_PED_DENSITY_MULTIPLIER_A, &[zero]);
+        let _ = self.call(id::SET_SCENARIO_PED_DENSITY_MULTIPLIER_B, &[zero]);
         if suppress_cops {
             let _ = self.call(id::SET_CREATE_RANDOM_COPS, &[0]);
         }
+    }
+
+    pub fn set_ambient_population_flags(&self, enabled: bool) {
+        let v = u64::from(enabled);
+        let _ = self.call(id::SET_AMBIENT_VEHICLES_ENABLED_A, &[v]);
+        let _ = self.call(id::SET_AMBIENT_VEHICLES_ENABLED_B, &[v]);
+        let _ = self.call(id::SET_CREATE_RANDOM_COPS, &[v]);
+    }
+
+    /// Direct SEH-protected RAGE 9 spatial-grid enumeration of all vehicles within `radius` meters
+    /// (nearest-first). Automatically falls back to `GET_CLOSEST_VEHICLE` if the build differs.
+    pub fn enum_vehicles_in_radius(&self, pos: Vec3, radius: f32, max_out: usize) -> Vec<Entity> {
+        let cap = max_out.clamp(1, 64);
+        if self.spatial_ok && self.base != 0 {
+            let mut buf = vec![Entity::NONE; cap];
+            let n = unsafe {
+                seh_enum_vehicles_in_radius(
+                    self.base as u64,
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    radius,
+                    buf.as_mut_ptr(),
+                    cap as i32,
+                )
+            };
+            if n >= 0 {
+                buf.truncate(n as usize);
+                return buf;
+            }
+        }
+        let mut out = Vec::new();
+        let cv = self.get_closest_vehicle(pos, radius, 70);
+        if cv.is_valid() {
+            out.push(cv);
+        }
+        out
+    }
+
+    /// Direct SEH-protected RAGE 9 spatial-grid enumeration of all peds within `radius` meters
+    /// (nearest-first). Automatically falls back to `GET_CLOSEST_PED` if the build differs.
+    pub fn enum_peds_in_radius(&self, pos: Vec3, radius: f32, max_out: usize) -> Vec<Entity> {
+        let cap = max_out.clamp(1, 64);
+        if self.spatial_ok && self.base != 0 {
+            let mut buf = vec![Entity::NONE; cap];
+            let n = unsafe {
+                seh_enum_peds_in_radius(
+                    self.base as u64,
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    radius,
+                    buf.as_mut_ptr(),
+                    cap as i32,
+                )
+            };
+            if n >= 0 {
+                buf.truncate(n as usize);
+                return buf;
+            }
+        }
+        let mut out = Vec::new();
+        let cp = self.get_closest_ped(pos, radius);
+        if cp.is_valid() {
+            out.push(cp);
+        }
+        out
     }
 
     pub fn get_closest_vehicle(&self, pos: Vec3, radius: f32, flags: i32) -> Entity {

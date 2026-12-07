@@ -1,4 +1,4 @@
-use crate::packet::{PlayerState, VehicleState};
+use crate::packet::{PlayerState, VehicleState, FLAG_AIMING, FLAG_FIRING};
 use std::f32::consts::{PI, TAU};
 
 const MAX_BUFFERED_SAMPLES: usize = 64;
@@ -96,6 +96,11 @@ impl<T: Snapshot> PlayoutBuffer<T> {
     /// Low-latency adaptive buffer used by the mod.
     pub const fn adaptive() -> Self {
         Self::with_limits(35, 250)
+    }
+
+    /// Playout buffer tuned for 15-20 Hz world vehicle batches (avoids constant extrapolation).
+    pub const fn for_world_batch() -> Self {
+        Self::with_limits(95, 280)
     }
 
     pub fn effective_delay_ms(&self) -> u64 {
@@ -351,6 +356,19 @@ impl Snapshot for VehicleState {
             for i in 0..3 {
                 self.pos[i] += vel[i] * dt;
             }
+            for i in 0..3 {
+                let w = if self.ang_vel[i].is_finite() {
+                    self.ang_vel[i].clamp(-6.0, 6.0)
+                } else {
+                    0.0
+                };
+                if w.abs() > 1e-4 {
+                    self.rot[i] = (self.rot[i] + w * dt).rem_euclid(TAU);
+                }
+            }
+            if self.ang_vel[2].is_finite() && self.ang_vel[2].abs() > 1e-4 {
+                self.heading = self.rot[2];
+            }
         }
     }
 }
@@ -373,6 +391,24 @@ pub fn lerp_angle_rad(a: f32, b: f32, t: f32) -> f32 {
 }
 
 fn lerp_player_state(a: &PlayerState, b: &PlayerState, t: f32) -> PlayerState {
+    let a_combat = (a.flags & (FLAG_AIMING | FLAG_FIRING)) != 0;
+    let b_combat = (b.flags & (FLAG_AIMING | FLAG_FIRING)) != 0;
+    let a_aim_valid = a.aim_target[0].abs() > 0.01 || a.aim_target[1].abs() > 0.01 || a.aim_target[2].abs() > 0.01;
+    let b_aim_valid = b.aim_target[0].abs() > 0.01 || b.aim_target[1].abs() > 0.01 || b.aim_target[2].abs() > 0.01;
+    let aim_target = if a_combat && b_combat && a_aim_valid && b_aim_valid {
+        lerp_vec3(a.aim_target, b.aim_target, t)
+    } else if b_aim_valid {
+        b.aim_target
+    } else {
+        a.aim_target
+    };
+    // Preserve single-frame shots across sample transitions so rapid semi-auto taps never vanish.
+    let flags = b.flags | (a.flags & FLAG_FIRING);
+    let shot_seq = if b.shot_seq.wrapping_sub(a.shot_seq) < 32768 {
+        b.shot_seq
+    } else {
+        a.shot_seq
+    };
     PlayerState {
         seq: b.seq,
         tick_ms: b.tick_ms,
@@ -380,12 +416,16 @@ fn lerp_player_state(a: &PlayerState, b: &PlayerState, t: f32) -> PlayerState {
         vel: lerp_vec3(a.vel, b.vel, t),
         heading: lerp_angle_rad(a.heading, b.heading, t),
         speed: lerp_f32(a.speed, b.speed, t),
-        flags: b.flags,
+        flags,
         weapon_hash: b.weapon_hash,
         model_key: b.model_key,
         char_hash: b.char_hash,
         health: b.health,
         max_health: b.max_health,
+        aim_target,
+        shot_seq,
+        veh_net_id: b.veh_net_id,
+        seat_index: b.seat_index,
     }
 }
 
@@ -404,6 +444,7 @@ fn lerp_vehicle_state(a: &VehicleState, b: &VehicleState, t: f32) -> VehicleStat
             lerp_angle_rad(a.rot[1], b.rot[1], t),
             lerp_angle_rad(a.rot[2], b.rot[2], t),
         ],
+        ang_vel: lerp_vec3(a.ang_vel, b.ang_vel, t),
         heading: lerp_angle_rad(a.heading, b.heading, t),
         speed: lerp_f32(a.speed, b.speed, t),
         steer: lerp_f32(a.steer, b.steer, t),
@@ -597,5 +638,56 @@ mod tests {
             );
         }
         assert!(vb.effective_delay_ms() <= 110, "delay={}", vb.effective_delay_ms());
+    }
+
+    #[test]
+    fn player_combat_shot_and_aim_survive_blend() {
+        let mut jb = JitterBuffer::new(100);
+        let mut s1 = mk_state(1, 0, 0.0, 0.0);
+        s1.flags = FLAG_AIMING | FLAG_FIRING;
+        s1.aim_target = [10.0, 20.0, 2.0];
+        s1.shot_seq = 5;
+        let mut s2 = mk_state(2, 100, 1.0, 0.0);
+        s2.flags = FLAG_AIMING;
+        s2.aim_target = [20.0, 20.0, 4.0];
+        s2.shot_seq = 5;
+        jb.push(1000, s1);
+        jb.push(1100, s2);
+        let mid = jb.sample(1150).unwrap();
+        assert_ne!(mid.flags & FLAG_FIRING, 0);
+        assert_eq!(mid.shot_seq, 5);
+        assert!((mid.aim_target[0] - 15.0).abs() < 1e-2);
+        assert!((mid.aim_target[2] - 3.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn vehicle_extrapolate_advances_rotation_with_ang_vel() {
+        let mut vb = VehicleJitterBuffer::new(100);
+        let v1 = VehicleState {
+            seq: 1,
+            tick_ms: 0,
+            pos: [0.0, 0.0, 0.0],
+            rot: [0.0, 0.0, 1.0],
+            heading: 1.0,
+            ang_vel: [0.0, 0.0, 1.0],
+            occupied: true,
+            ..VehicleState::default()
+        };
+        let v2 = VehicleState {
+            seq: 2,
+            tick_ms: 100,
+            pos: [1.0, 0.0, 0.0],
+            rot: [0.0, 0.0, 1.1],
+            heading: 1.1,
+            ang_vel: [0.0, 0.0, 1.0],
+            occupied: true,
+            ..VehicleState::default()
+        };
+        vb.push(1000, v1);
+        vb.push(1100, v2);
+        // Far past newest snapshot: capped at 150ms -> rot.z advances by ~0.15 rad.
+        let s = vb.sample(5000).unwrap();
+        assert!((s.rot[2] - 1.25).abs() < 1e-2, "rot_z={}", s.rot[2]);
+        assert!((s.heading - 1.25).abs() < 1e-2, "heading={}", s.heading);
     }
 }
