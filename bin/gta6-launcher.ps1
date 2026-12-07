@@ -153,96 +153,221 @@ $initHud     = Get-Val $coop 'show_hud_badge' 'on'
 $updCfg      = Read-SimpleIni $updatesIni
 $onValues    = @('on', 'true', '1', 'yes')
 
-# --- Dark Theme Palette ---
-$colBg       = [System.Drawing.Color]::FromArgb(16, 18, 26)
-$colCard     = [System.Drawing.Color]::FromArgb(26, 29, 43)
-$colHeader   = [System.Drawing.Color]::FromArgb(190, 36, 128)
-$colCyan     = [System.Drawing.Color]::FromArgb(0, 178, 214)
-$colGreen    = [System.Drawing.Color]::FromArgb(42, 168, 102)
-$colAmber    = [System.Drawing.Color]::FromArgb(245, 188, 66)
-$colRed      = [System.Drawing.Color]::FromArgb(224, 86, 98)
-$colBtn      = [System.Drawing.Color]::FromArgb(44, 50, 72)
-$colBtnLive  = [System.Drawing.Color]::FromArgb(32, 92, 118)
-$colInput    = [System.Drawing.Color]::FromArgb(19, 22, 33)
-$colText     = [System.Drawing.Color]::FromArgb(238, 242, 250)
-$colMuted    = [System.Drawing.Color]::FromArgb(156, 166, 190)
+# --- Theme ---------------------------------------------------------------------------------
+# Modern dark layout: sidebar navigation + pages of rounded cards, owner-drawn buttons,
+# toggle switches and mode tiles. Every control keeps the variable name the logic below uses.
+function New-Rgb([int]$r, [int]$g, [int]$b) { [System.Drawing.Color]::FromArgb($r, $g, $b) }
+$colBg       = New-Rgb 13 14 20       # window / page background
+$colSide     = New-Rgb 9 10 15        # sidebar
+$colCard     = New-Rgb 22 24 34       # card surface
+$colCardEdge = New-Rgb 34 37 52       # card outline
+$colHeader   = New-Rgb 255 61 139     # accent (pink)
+$colAccent2  = New-Rgb 255 140 66     # accent (sunset orange)
+$colCyan     = New-Rgb 70 200 240
+$colGreen    = New-Rgb 43 209 126
+$colAmber    = New-Rgb 255 181 71
+$colRed      = New-Rgb 255 93 108
+$colBtn      = New-Rgb 38 42 58
+$colBtnLive  = New-Rgb 26 58 74
+$colInput    = New-Rgb 15 17 25
+$colInputEdge = New-Rgb 44 49 68
+$colText     = New-Rgb 236 239 246
+$colMuted    = New-Rgb 140 147 168
+$colDisabled = New-Rgb 30 33 45
 
-$fontTitle   = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
-$fontSec     = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
-$fontMain    = New-Object System.Drawing.Font('Segoe UI', 9)
-$fontBold    = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-$fontSmall   = New-Object System.Drawing.Font('Segoe UI', 8.2)
-$fontPlay    = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+function New-UiFont([string[]]$Names, [float]$Size, [System.Drawing.FontStyle]$Style = [System.Drawing.FontStyle]::Regular) {
+    $have = [System.Drawing.FontFamily]::Families | ForEach-Object { $_.Name }
+    foreach ($n in $Names) { if ($have -contains $n) { return New-Object System.Drawing.Font($n, $Size, $Style) } }
+    New-Object System.Drawing.Font('Segoe UI', $Size, $Style)
+}
+$uiFace      = @('Segoe UI Variable Text', 'Segoe UI')
+$uiFaceDisp  = @('Segoe UI Variable Display', 'Segoe UI')
+$fontTitle   = New-UiFont $uiFaceDisp 19 ([System.Drawing.FontStyle]::Bold)
+$fontBrand   = New-UiFont $uiFaceDisp 21 ([System.Drawing.FontStyle]::Bold)
+$fontSec     = New-UiFont $uiFace 10.5 ([System.Drawing.FontStyle]::Bold)
+$fontMain    = New-UiFont $uiFace 9.5
+$fontBold    = New-UiFont $uiFace 9.5 ([System.Drawing.FontStyle]::Bold)
+$fontSmall   = New-UiFont $uiFace 8.5
+$fontTiny    = New-UiFont $uiFace 7.5 ([System.Drawing.FontStyle]::Bold)
+$fontPlay    = New-UiFont $uiFaceDisp 15 ([System.Drawing.FontStyle]::Bold)
+$fontTile    = New-UiFont $uiFaceDisp 12 ([System.Drawing.FontStyle]::Bold)
+$fontNav     = New-UiFont $uiFace 10 ([System.Drawing.FontStyle]::Bold)
 $fontMono    = New-Object System.Drawing.Font('Consolas', 8.5)
+$iconFace    = @('Segoe Fluent Icons', 'Segoe MDL2 Assets') | Where-Object { ([System.Drawing.FontFamily]::Families | ForEach-Object { $_.Name }) -contains $_ } | Select-Object -First 1
+$fontIcon    = if ($iconFace) { New-Object System.Drawing.Font($iconFace, 12) } else { $null }
+
+function Get-Shade([System.Drawing.Color]$c, [int]$d) {
+    [System.Drawing.Color]::FromArgb($c.A, [Math]::Max(0, [Math]::Min(255, $c.R + $d)), [Math]::Max(0, [Math]::Min(255, $c.G + $d)), [Math]::Max(0, [Math]::Min(255, $c.B + $d)))
+}
+function New-RoundPath([float]$x, [float]$y, [float]$w, [float]$h, [float]$rad) {
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [Math]::Min($rad * 2, [Math]::Min($w, $h))
+    if ($d -le 0) { $p.AddRectangle((New-Object System.Drawing.RectangleF($x, $y, $w, $h))); return $p }
+    $p.AddArc($x, $y, $d, $d, 180, 90)
+    $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
+    $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
+    $p.CloseFigure()
+    $p
+}
+function Get-Surface([System.Windows.Forms.Control]$c) {
+    if ($c -and $c.Tag -is [hashtable] -and $c.Tag.ContainsKey('Surface')) { return $c.Tag.Surface }
+    if ($c) { return $c.BackColor }
+    $colBg
+}
+function Set-DarkTheme([System.Windows.Forms.Control]$c, [string]$theme = 'DarkMode_Explorer') {
+    try { if ('CoopUi.Dwm' -as [type]) { [void][CoopUi.Dwm]::SetWindowTheme($c.Handle, $theme, $null) } } catch { }
+}
+function Set-DoubleBuffered([System.Windows.Forms.Control]$c) {
+    $prop = $c.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance')
+    if ($prop) { $prop.SetValue($c, $true, $null) }
+}
+function Get-AccentBrush([System.Drawing.RectangleF]$r, [int]$lift = 0) {
+    $b = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Get-Shade $colHeader $lift), (Get-Shade $colAccent2 $lift), [System.Drawing.Drawing2D.LinearGradientMode]::Horizontal)
+    $b
+}
+$script:txtCenter = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, EndEllipsis'
+$script:txtLeft   = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, EndEllipsis'
+$script:txtWrap   = [System.Windows.Forms.TextFormatFlags]'Left, Top, WordBreak'
+$script:txtRaw    = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, EndEllipsis, NoPrefix'
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'GTA VI — larp & 2-Player Co-op Launcher'
+$form.Text = 'GTA VI Co-op Launcher'
 $form.StartPosition = 'CenterScreen'
-$form.FormBorderStyle = 'FixedDialog'
+$form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
 $form.BackColor = $colBg
 $form.ForeColor = $colText
 $form.Font = $fontMain
-$form.ClientSize = New-Object System.Drawing.Size(720, 916)
+$form.ClientSize = New-Object System.Drawing.Size(1060, 760)
 $form.AllowDrop = $true
+Set-DoubleBuffered $form
 
-# --- Header Banner ---
-$hdr = New-Object System.Windows.Forms.Panel
-$hdr.Location = New-Object System.Drawing.Point(0, 0)
-$hdr.Size = New-Object System.Drawing.Size(720, 66)
-$hdr.BackColor = $colHeader
-$form.Controls.Add($hdr)
+# Dark Windows title bar (Windows 10 2004+ / 11); ignored where unsupported.
+try {
+    if (-not ('CoopUi.Dwm' -as [type])) {
+        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+namespace CoopUi {
+    public static class Dwm {
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
+    }
+    // ComboBox that paints over the light system border and arrow with the dark theme.
+    public class DarkCombo : ComboBox {
+        public Color Fill = Color.FromArgb(15, 17, 25);
+        public Color Arrow = Color.FromArgb(140, 147, 168);
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == 0x000F || m.Msg == 0x0085) {
+                using (Graphics g = Graphics.FromHwnd(this.Handle)) {
+                    Rectangle r = this.ClientRectangle;
+                    using (Pen p = new Pen(Fill, 1)) {
+                        g.DrawRectangle(p, 0, 0, r.Width - 1, r.Height - 1);
+                        g.DrawRectangle(p, 1, 1, r.Width - 3, r.Height - 3);
+                    }
+                    int bw = SystemInformation.VerticalScrollBarWidth + 2;
+                    Rectangle ar = new Rectangle(r.Width - bw - 1, 1, bw, r.Height - 2);
+                    using (SolidBrush b = new SolidBrush(Fill)) { g.FillRectangle(b, ar); }
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    int cx = ar.X + ar.Width / 2, cy = r.Height / 2;
+                    using (Pen p = new Pen(Arrow, 1.6f)) {
+                        g.DrawLines(p, new Point[] { new Point(cx - 4, cy - 2), new Point(cx, cy + 2), new Point(cx + 4, cy - 2) });
+                    }
+                }
+            }
+        }
+    }
+}
+'@
+    }
+    $form.Add_HandleCreated({
+        try {
+            $one = 1
+            [void][CoopUi.Dwm]::DwmSetWindowAttribute($form.Handle, 20, [ref]$one, 4)
+            $round = 2   # rounded window corners on Windows 11
+            [void][CoopUi.Dwm]::DwmSetWindowAttribute($form.Handle, 33, [ref]$round, 4)
+        } catch { }
+    })
+} catch { }
 
-$lblTitle = New-Object System.Windows.Forms.Label
-$lblTitle.Text = 'GTA VI  |  LARP + 2-PLAYER CO-OP LAUNCHER'
-$lblTitle.Font = $fontTitle
-$lblTitle.ForeColor = [System.Drawing.Color]::White
-$lblTitle.Location = New-Object System.Drawing.Point(16, 10)
-$lblTitle.Size = New-Object System.Drawing.Size(510, 28)
-$hdr.Controls.Add($lblTitle)
+# --- Generic painted controls ----------------------------------------------------------------
+$script:paintCard = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($s.BackColor)
+    $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) 14
+    $fill = New-Object System.Drawing.SolidBrush($s.Tag.Surface)
+    $g.FillPath($fill, $path)
+    $pen = New-Object System.Drawing.Pen($colCardEdge, 1)
+    $g.DrawPath($pen, $path)
+    if ($s.Tag.Title) {
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Title, $fontSec, (New-Object System.Drawing.Rectangle(20, 14, ($s.Width - 40), 22)), $colText, $script:txtRaw)
+    }
+    if ($s.Tag.Hint) {
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Hint, $fontSmall, (New-Object System.Drawing.Rectangle(20, 14, ($s.Width - 40), 22)), $colMuted, ([System.Windows.Forms.TextFormatFlags]'Right, VerticalCenter, SingleLine, EndEllipsis, NoPrefix'))
+    }
+    $fill.Dispose(); $pen.Dispose(); $path.Dispose()
+}
 
-$lblHeaderPlayer = New-Object System.Windows.Forms.Label
-$lblHeaderPlayer.Text = "Player: $initName"
-$lblHeaderPlayer.Font = $fontBold
-$lblHeaderPlayer.ForeColor = [System.Drawing.Color]::FromArgb(255, 240, 250)
-$lblHeaderPlayer.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
-$lblHeaderPlayer.Location = New-Object System.Drawing.Point(520, 12)
-$lblHeaderPlayer.Size = New-Object System.Drawing.Size(184, 24)
-$hdr.Controls.Add($lblHeaderPlayer)
-
-$lblGpu = New-Object System.Windows.Forms.Label
-$lblGpu.Text = "GPU: $gpuName ($gpuVendor)" + $(if ($gpuDriver) { "  |  Driver $gpuDriver" } else { '' })
-$lblGpu.Font = $fontMain
-$lblGpu.ForeColor = [System.Drawing.Color]::FromArgb(255, 226, 244)
-$lblGpu.Location = New-Object System.Drawing.Point(18, 40)
-$lblGpu.Size = New-Object System.Drawing.Size(684, 20)
-$hdr.Controls.Add($lblGpu)
-
-# Status strip directly below header
-$lblStatusBar = New-Object System.Windows.Forms.Label
-$lblStatusBar.Location = New-Object System.Drawing.Point(16, 73)
-$lblStatusBar.Size = New-Object System.Drawing.Size(688, 20)
-$lblStatusBar.ForeColor = $colCyan
-$lblStatusBar.Font = $fontBold
-$form.Controls.Add($lblStatusBar)
-
-function New-Card([int]$x, [int]$y, [int]$w, [int]$h, [string]$title) {
+function New-Card([System.Windows.Forms.Control]$parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, [string]$hint = '') {
     $p = New-Object System.Windows.Forms.Panel
     $p.Location = New-Object System.Drawing.Point($x, $y)
     $p.Size = New-Object System.Drawing.Size($w, $h)
-    $p.BackColor = $colCard
-    $form.Controls.Add($p)
-
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = $title
-    $l.Font = $fontSec
-    $l.ForeColor = $colCyan
-    $l.Location = New-Object System.Drawing.Point(12, 8)
-    $l.Size = New-Object System.Drawing.Size(($w - 24), 20)
-    $p.Controls.Add($l)
+    $p.BackColor = Get-Surface $parent
+    $p.Tag = @{ Surface = $colCard; Title = $title; Hint = $hint }
+    Set-DoubleBuffered $p
+    $p.Add_Paint($script:paintCard)
+    $parent.Controls.Add($p)
     $p
 }
 
+$script:paintButton = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Get-Surface $s.Parent))
+    $st = $s.Tag
+    $rf = New-Object System.Drawing.RectangleF(0, 0, $s.Width, $s.Height)
+    $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) $st.Radius
+    $lift = if ($st.Down) { -14 } elseif ($st.Hover) { 16 } else { 0 }
+    $fg = $s.ForeColor
+    if (-not $s.Enabled) {
+        $brush = New-Object System.Drawing.SolidBrush($colDisabled)
+        $fg = Get-Shade $colMuted -40
+    } elseif ($st.Gradient) {
+        $brush = Get-AccentBrush $rf $lift
+    } else {
+        $brush = New-Object System.Drawing.SolidBrush((Get-Shade $s.BackColor $lift))
+    }
+    $g.FillPath($brush, $path)
+    if ($st.Outline -and $s.Enabled) {
+        $pen = New-Object System.Drawing.Pen((Get-Shade $s.BackColor 26), 1)
+        $g.DrawPath($pen, $path); $pen.Dispose()
+    }
+    $rect = New-Object System.Drawing.Rectangle(6, 0, ($s.Width - 12), $s.Height)
+    if ($st.Sub) {
+        $r1 = New-Object System.Drawing.Rectangle(6, 0, ($s.Width - 12), [int]($s.Height * 0.60))
+        $r2 = New-Object System.Drawing.Rectangle(6, [int]($s.Height * 0.62), ($s.Width - 12), [int]($s.Height * 0.32))
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $r1, $fg, ([System.Windows.Forms.TextFormatFlags]'HorizontalCenter, Bottom, SingleLine, EndEllipsis'))
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $st.Sub, $fontSmall, $r2, (Get-Shade $fg -30), ([System.Windows.Forms.TextFormatFlags]'HorizontalCenter, Top, SingleLine, EndEllipsis'))
+    } else {
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $rect, $fg, $script:txtCenter)
+    }
+    $brush.Dispose(); $path.Dispose()
+}
+$script:hoverOn   = { $this.Tag.Hover = $true; $this.Invalidate() }
+$script:hoverOff  = { $this.Tag.Hover = $false; $this.Tag.Down = $false; $this.Invalidate() }
+$script:pressOn   = { $this.Tag.Down = $true; $this.Invalidate() }
+$script:pressOff  = { $this.Tag.Down = $false; $this.Invalidate() }
+
+# $bg picks the style: $colGreen = big gradient Play button, $colCyan = gradient primary action,
+# anything else is a solid button of that colour (BackColor stays the fill, so code can recolour it).
 function New-StyledBtn([System.Windows.Forms.Control]$parent, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h, $bg, $fg = $null) {
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $text
@@ -250,36 +375,95 @@ function New-StyledBtn([System.Windows.Forms.Control]$parent, [string]$text, [in
     $b.Size = New-Object System.Drawing.Size($w, $h)
     $b.FlatStyle = 'Flat'
     $b.FlatAppearance.BorderSize = 0
+    $b.UseVisualStyleBackColor = $false
+    $gradient = ($bg -eq $colGreen) -or ($bg -eq $colCyan)
     $b.BackColor = $bg
-    $b.ForeColor = if ($fg) { $fg } else { $colText }
+    $b.ForeColor = if ($gradient) { [System.Drawing.Color]::White } elseif ($fg) { $fg } else { $colText }
+    $b.Font = if ($gradient) { $fontBold } else { $fontMain }
     $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.Tag = @{ Gradient = $gradient; Radius = [Math]::Min(10, [int]($h / 2)); Hover = $false; Down = $false; Outline = (-not $gradient); Sub = '' }
+    Set-DoubleBuffered $b
+    $b.Add_Paint($script:paintButton)
+    $b.Add_MouseEnter($script:hoverOn)
+    $b.Add_MouseLeave($script:hoverOff)
+    $b.Add_MouseDown($script:pressOn)
+    $b.Add_MouseUp($script:pressOff)
+    $b.Add_EnabledChanged({ $this.Invalidate() })
     $parent.Controls.Add($b)
     $b
 }
 
+$script:paintInputHost = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Get-Surface $s.Parent))
+    $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) 8
+    $fill = New-Object System.Drawing.SolidBrush($colInput)
+    $g.FillPath($fill, $path)
+    $edge = if ($s.Tag.Focus) { $colHeader } else { $colInputEdge }
+    $pen = New-Object System.Drawing.Pen($edge, 1)
+    $g.DrawPath($pen, $path)
+    $fill.Dispose(); $pen.Dispose(); $path.Dispose()
+}
+function New-InputHost([System.Windows.Forms.Control]$parent, [int]$x, [int]$y, [int]$w) {
+    $hp = New-Object System.Windows.Forms.Panel
+    $hp.Location = New-Object System.Drawing.Point($x, $y)
+    $hp.Size = New-Object System.Drawing.Size($w, 34)
+    $hp.BackColor = $colInput
+    $hp.Tag = @{ Surface = $colInput; Focus = $false }
+    Set-DoubleBuffered $hp
+    $hp.Add_Paint($script:paintInputHost)
+    $parent.Controls.Add($hp)
+    $hp
+}
+
 function New-TextInput([System.Windows.Forms.Control]$parent, [int]$x, [int]$y, [int]$w, [string]$val) {
+    $hp = New-InputHost $parent $x $y $w
     $tb = New-Object System.Windows.Forms.TextBox
-    $tb.Location = New-Object System.Drawing.Point($x, $y)
-    $tb.Size = New-Object System.Drawing.Size($w, 24)
+    $tb.BorderStyle = 'None'
     $tb.BackColor = $colInput
     $tb.ForeColor = $colText
-    $tb.BorderStyle = 'FixedSingle'
+    $tb.Font = $fontMain
+    $tb.Location = New-Object System.Drawing.Point(12, 8)
+    $tb.Size = New-Object System.Drawing.Size(($w - 24), 20)
     $tb.Text = $val
-    $parent.Controls.Add($tb)
+    $tb.Add_Enter({ $this.Parent.Tag.Focus = $true; $this.Parent.Invalidate() })
+    $tb.Add_Leave({ $this.Parent.Tag.Focus = $false; $this.Parent.Invalidate() })
+    $hp.Controls.Add($tb)
     $tb
 }
 
+$script:drawComboItem = {
+    param($s, $e)
+    if ($e.Index -lt 0) { return }
+    $sel = ($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0
+    $editing = ($e.State -band [System.Windows.Forms.DrawItemState]::ComboBoxEdit) -ne 0
+    $bgc = if ($sel -and -not $editing) { Get-Shade $colHeader -60 } else { $colInput }
+    $br = New-Object System.Drawing.SolidBrush($bgc)
+    $e.Graphics.FillRectangle($br, $e.Bounds)
+    $br.Dispose()
+    $r = New-Object System.Drawing.Rectangle(($e.Bounds.X + 4), $e.Bounds.Y, ($e.Bounds.Width - 4), $e.Bounds.Height)
+    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font, $r, $colText, $script:txtLeft)
+}
 function New-Drop([System.Windows.Forms.Control]$parent, [int]$x, [int]$y, [int]$w, [string[]]$items, [int]$sel) {
-    $cb = New-Object System.Windows.Forms.ComboBox
-    $cb.Location = New-Object System.Drawing.Point($x, $y)
-    $cb.Size = New-Object System.Drawing.Size($w, 24)
+    $hp = New-InputHost $parent $x $y $w
+    $cb = if ('CoopUi.DarkCombo' -as [type]) { New-Object CoopUi.DarkCombo } else { New-Object System.Windows.Forms.ComboBox }
+    $cb.Add_HandleCreated({ Set-DarkTheme $this 'DarkMode_CFD' })
     $cb.DropDownStyle = 'DropDownList'
+    $cb.FlatStyle = 'Flat'
+    $cb.DrawMode = 'OwnerDrawFixed'
+    $cb.ItemHeight = 22
     $cb.BackColor = $colInput
     $cb.ForeColor = $colText
-    $cb.FlatStyle = 'Flat'
+    $cb.Font = $fontMain
+    $cb.Location = New-Object System.Drawing.Point(4, 3)
+    $cb.Size = New-Object System.Drawing.Size(($w - 8), 28)
+    $cb.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $cb.Add_DrawItem($script:drawComboItem)
     foreach ($it in $items) { [void]$cb.Items.Add($it) }
     $cb.SelectedIndex = [Math]::Max(0, [Math]::Min($sel, $items.Count - 1))
-    $parent.Controls.Add($cb)
+    $hp.Controls.Add($cb)
     $cb
 }
 
@@ -289,214 +473,475 @@ function Add-Lbl([System.Windows.Forms.Control]$parent, [string]$text, [int]$x, 
     $l.Location = New-Object System.Drawing.Point($x, $y)
     $l.Size = New-Object System.Drawing.Size($w, 20)
     $l.ForeColor = if ($color) { $color } else { $colMuted }
+    $l.BackColor = Get-Surface $parent
     $parent.Controls.Add($l)
     $l
 }
+# Small field caption above an input.
+function Add-Field([System.Windows.Forms.Control]$parent, [string]$text, [int]$x, [int]$y, [int]$w) {
+    $l = Add-Lbl $parent $text $x $y $w $colMuted
+    $l.Font = $fontSmall
+    $l
+}
 
-# --- CARD 1: Profile Swap & Launch ---
-$cPlay = New-Card 16 98 688 118 '1. PROFILE && LAUNCH  (Instant Singleplayer <-> Online Co-op Swap)'
+$script:paintToggle = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Get-Surface $s.Parent))
+    $ty = [int](($s.Height - 20) / 2)
+    $track = New-RoundPath 0.5 ($ty + 0.5) 37 19 9.5
+    if ($s.Checked) {
+        $br = Get-AccentBrush (New-Object System.Drawing.RectangleF(0, $ty, 38, 20)) $(if ($s.Tag.Hover) { 14 } else { 0 })
+    } else {
+        $br = New-Object System.Drawing.SolidBrush($(if ($s.Tag.Hover) { Get-Shade $colInputEdge 14 } else { $colInputEdge }))
+    }
+    $g.FillPath($br, $track)
+    $kx = if ($s.Checked) { 21 } else { 3 }
+    $knob = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+    $g.FillEllipse($knob, $kx, ($ty + 3), 14, 14)
+    $fg = if ($s.Enabled) { $colText } else { $colMuted }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, (New-Object System.Drawing.Rectangle(48, 0, ($s.Width - 48), $s.Height)), $fg, $script:txtLeft)
+    $br.Dispose(); $knob.Dispose(); $track.Dispose()
+}
+function New-Toggle([System.Windows.Forms.Control]$parent, [string]$text, [int]$x, [int]$y, [int]$w, [bool]$on) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $text
+    $c.Location = New-Object System.Drawing.Point($x, $y)
+    $c.Size = New-Object System.Drawing.Size($w, 28)
+    $c.ForeColor = $colText
+    $c.BackColor = Get-Surface $parent
+    $c.Font = $fontMain
+    $c.Checked = $on
+    $c.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $c.Tag = @{ Hover = $false }
+    Set-DoubleBuffered $c
+    $c.Add_Paint($script:paintToggle)
+    $c.Add_MouseEnter({ $this.Tag.Hover = $true; $this.Invalidate() })
+    $c.Add_MouseLeave({ $this.Tag.Hover = $false; $this.Invalidate() })
+    $parent.Controls.Add($c)
+    $c
+}
 
-$rbCoop = New-Object System.Windows.Forms.RadioButton
-$rbCoop.Text = 'Online Co-op  (Isolated data-coop\ save + Live Name HUD + F5 Co-op Menu)'
-$rbCoop.Location = New-Object System.Drawing.Point(16, 32)
-$rbCoop.Size = New-Object System.Drawing.Size(470, 22)
-$rbCoop.ForeColor = $colText
-$rbCoop.Font = $fontBold
-$cPlay.Controls.Add($rbCoop)
+$script:paintTile = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Get-Surface $s.Parent))
+    $rf = New-Object System.Drawing.RectangleF(0, 0, $s.Width, $s.Height)
+    $path = New-RoundPath 1 1 ($s.Width - 2.5) ($s.Height - 2.5) 14
+    $surface = if ($s.Checked) { New-Rgb 30 26 40 } elseif ($s.Tag.Hover) { Get-Shade $colCard 6 } else { $colCard }
+    $fill = New-Object System.Drawing.SolidBrush($surface)
+    $g.FillPath($fill, $path)
+    if ($s.Checked) {
+        $pb = Get-AccentBrush $rf
+        $pen = New-Object System.Drawing.Pen($pb, 2)
+    } else {
+        $pen = New-Object System.Drawing.Pen($colCardEdge, 1)
+    }
+    $g.DrawPath($pen, $path)
+    # radio dot
+    $cx = $s.Width - 34; $cy = 20
+    $ring = New-Object System.Drawing.Pen($(if ($s.Checked) { $colHeader } else { $colInputEdge }), 2)
+    $g.DrawEllipse($ring, $cx, $cy, 16, 16)
+    if ($s.Checked) {
+        $dot = Get-AccentBrush (New-Object System.Drawing.RectangleF($cx, $cy, 16, 16))
+        $g.FillEllipse($dot, ($cx + 4), ($cy + 4), 8, 8)
+        $dot.Dispose()
+    }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $fontTile, (New-Object System.Drawing.Rectangle(20, 16, ($s.Width - 70), 26)), $colText, $script:txtLeft)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Desc, $fontSmall, (New-Object System.Drawing.Rectangle(20, 46, ($s.Width - 40), ($s.Height - 52))), $colMuted, $script:txtWrap)
+    $fill.Dispose(); $pen.Dispose(); $ring.Dispose(); $path.Dispose()
+}
+function New-ModeTile([System.Windows.Forms.Control]$parent, [string]$title, [string]$desc, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $rb = New-Object System.Windows.Forms.RadioButton
+    $rb.Text = $title
+    $rb.Location = New-Object System.Drawing.Point($x, $y)
+    $rb.Size = New-Object System.Drawing.Size($w, $h)
+    $rb.BackColor = Get-Surface $parent
+    $rb.ForeColor = $colText
+    $rb.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $rb.Tag = @{ Desc = $desc; Hover = $false }
+    Set-DoubleBuffered $rb
+    $rb.Add_Paint($script:paintTile)
+    $rb.Add_CheckedChanged({ $this.Invalidate() })
+    $rb.Add_MouseEnter({ $this.Tag.Hover = $true; $this.Invalidate() })
+    $rb.Add_MouseLeave({ $this.Tag.Hover = $false; $this.Invalidate() })
+    $parent.Controls.Add($rb)
+    $rb
+}
 
-$rbSp = New-Object System.Windows.Forms.RadioButton
-$rbSp.Text = 'Singleplayer  (Main data\ playthrough — co-op mod stays 100% disabled)'
-$rbSp.Location = New-Object System.Drawing.Point(16, 56)
-$rbSp.Size = New-Object System.Drawing.Size(470, 22)
-$rbSp.ForeColor = $colText
-$cPlay.Controls.Add($rbSp)
+# --- Sidebar -------------------------------------------------------------------------------
+$sideW = 232
+$side = New-Object System.Windows.Forms.Panel
+$side.Location = New-Object System.Drawing.Point(0, 0)
+$side.Size = New-Object System.Drawing.Size($sideW, 760)
+$side.BackColor = $colSide
+Set-DoubleBuffered $side
+$side.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.TextRenderingHint = 'ClearTypeGridFit'
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'GTA VI', $fontBrand, (New-Object System.Drawing.Point(22, 24)), $colText)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'C O - O P   L A U N C H E R', $fontTiny, (New-Object System.Drawing.Point(25, 62)), $colMuted)
+    $bar = Get-AccentBrush (New-Object System.Drawing.RectangleF(25, 84, 64, 3))
+    $g.FillRectangle($bar, 25, 84, 64, 3); $bar.Dispose()
+    $sep = New-Object System.Drawing.Pen((New-Rgb 26 28 38), 1)
+    $g.DrawLine($sep, ($s.Width - 1), 0, ($s.Width - 1), $s.Height); $sep.Dispose()
+})
+$form.Controls.Add($side)
 
+$script:navItems = @()
+$script:curPage = ''
+$script:paintNav = {
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($colSide)
+    $active = ($script:curPage -eq $s.Tag.Key)
+    if ($active -or $s.Tag.Hover) {
+        $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) 10
+        $br = New-Object System.Drawing.SolidBrush($(if ($active) { New-Rgb 28 30 43 } else { New-Rgb 19 21 30 }))
+        $g.FillPath($br, $path); $br.Dispose(); $path.Dispose()
+    }
+    if ($active) {
+        $ab = Get-AccentBrush (New-Object System.Drawing.RectangleF(0, 10, 4, ($s.Height - 20)))
+        $g.FillRectangle($ab, 0, 12, 3, ($s.Height - 24)); $ab.Dispose()
+    }
+    $fg = if ($active) { $colText } else { $colMuted }
+    if ($fontIcon -and $s.Tag.Icon) {
+        $ic = if ($active) { $colHeader } else { $colMuted }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Icon, $fontIcon, (New-Object System.Drawing.Rectangle(14, 0, 28, $s.Height)), $ic, $script:txtCenter)
+    }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Text, $fontNav, (New-Object System.Drawing.Rectangle(50, 0, ($s.Width - 60), $s.Height)), $fg, $script:txtLeft)
+    if ($s.Tag.Badge) {
+        $bb = New-Object System.Drawing.SolidBrush($colAmber)
+        $g.FillEllipse($bb, ($s.Width - 22), (($s.Height / 2) - 4), 8, 8); $bb.Dispose()
+    }
+}
+function New-NavItem([string]$key, [string]$icon, [string]$text, [int]$y) {
+    $n = New-Object System.Windows.Forms.Panel
+    $n.Location = New-Object System.Drawing.Point(14, $y)
+    $n.Size = New-Object System.Drawing.Size(($sideW - 28), 44)
+    $n.BackColor = $colSide
+    $n.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $n.Tag = @{ Key = $key; Icon = $icon; Text = $text; Hover = $false; Badge = $false }
+    Set-DoubleBuffered $n
+    $n.Add_Paint($script:paintNav)
+    $n.Add_MouseEnter({ $this.Tag.Hover = $true; $this.Invalidate() })
+    $n.Add_MouseLeave({ $this.Tag.Hover = $false; $this.Invalidate() })
+    $n.Add_Click({ Show-Page $this.Tag.Key })
+    $side.Controls.Add($n)
+    $script:navItems += $n
+    $n
+}
+$navPlay    = New-NavItem 'play'    ([string][char]0xE768) 'Play'               112
+$navCoop    = New-NavItem 'coop'    ([string][char]0xE716) 'Co-op'              160
+$navLive    = New-NavItem 'live'    ([string][char]0xE7F4) 'Live session'       208
+$navInstall = New-NavItem 'install' ([string][char]0xE896) 'Install && game'    256
+$navUpdates = New-NavItem 'updates' ([string][char]0xE895) 'Updates && debug'   304
+
+# Profile chip at the bottom of the sidebar (reads $lblHeaderPlayer, which the logic keeps current)
+$lblHeaderPlayer = New-Object System.Windows.Forms.Label
+$lblHeaderPlayer.Text = "Player: $initName"
+$lblHeaderPlayer.Visible = $false
+$side.Controls.Add($lblHeaderPlayer)
+$lblGpu = New-Object System.Windows.Forms.Label
+$lblGpu.Text = "$gpuName" + $(if ($gpuDriver) { "  ·  driver $gpuDriver" } else { '' })
+$lblGpu.Visible = $false
+$side.Controls.Add($lblGpu)
+
+$chip = New-Object System.Windows.Forms.Panel
+$chip.Location = New-Object System.Drawing.Point(14, 640)
+$chip.Size = New-Object System.Drawing.Size(($sideW - 28), 100)
+$chip.BackColor = $colSide
+Set-DoubleBuffered $chip
+$chip.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) 58 12
+    $br = New-Object System.Drawing.SolidBrush((New-Rgb 19 21 30))
+    $g.FillPath($br, $path); $br.Dispose(); $path.Dispose()
+    $name = ($lblHeaderPlayer.Text -replace '^Player:\s*', '')
+    $initial = if ($name) { $name.Substring(0, 1).ToUpper() } else { '?' }
+    $av = Get-AccentBrush (New-Object System.Drawing.RectangleF(12, 13, 34, 34))
+    $g.FillEllipse($av, 12, 13, 34, 34); $av.Dispose()
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $initial, $fontSec, (New-Object System.Drawing.Rectangle(12, 13, 34, 34)), [System.Drawing.Color]::White, $script:txtCenter)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $name, $fontBold, (New-Object System.Drawing.Rectangle(56, 11, ($s.Width - 64), 20)), $colText, $script:txtLeft)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $gpuVendor + ' GPU', $fontSmall, (New-Object System.Drawing.Rectangle(56, 30, ($s.Width - 64), 18)), $colMuted, $script:txtLeft)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, "Launcher $LAUNCHER_EDITION", $fontSmall, (New-Object System.Drawing.Rectangle(4, 70, ($s.Width - 8), 18)), (Get-Shade $colMuted -30), $script:txtLeft)
+})
+$side.Controls.Add($chip)
+$lblHeaderPlayer.Add_TextChanged({ $chip.Invalidate() })
+
+# --- Page header & status chips -----------------------------------------------------------
+$contentX = $sideW + 32
+$contentW = 1060 - $contentX - 32
+
+$lblPageTitle = New-Object System.Windows.Forms.Label
+$lblPageTitle.Location = New-Object System.Drawing.Point($contentX, 22)
+$lblPageTitle.Size = New-Object System.Drawing.Size($contentW, 38)
+$lblPageTitle.Font = $fontTitle
+$lblPageTitle.UseMnemonic = $false
+$lblPageTitle.ForeColor = $colText
+$lblPageTitle.BackColor = $colBg
+$form.Controls.Add($lblPageTitle)
+
+$lblPageSub = New-Object System.Windows.Forms.Label
+$lblPageSub.Location = New-Object System.Drawing.Point(($contentX + 2), 60)
+$lblPageSub.Size = New-Object System.Drawing.Size($contentW, 20)
+$lblPageSub.ForeColor = $colMuted
+$lblPageSub.BackColor = $colBg
+$form.Controls.Add($lblPageSub)
+
+# The logic writes "name: STATE   |   name: STATE ..." here; the strip below draws it as chips.
+$lblStatusBar = New-Object System.Windows.Forms.Label
+$lblStatusBar.Visible = $false
+$form.Controls.Add($lblStatusBar)
+
+$statusStrip = New-Object System.Windows.Forms.Panel
+$statusStrip.Location = New-Object System.Drawing.Point($contentX, 88)
+$statusStrip.Size = New-Object System.Drawing.Size($contentW, 26)
+$statusStrip.BackColor = $colBg
+Set-DoubleBuffered $statusStrip
+$statusStrip.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $x = 0
+    foreach ($part in ($lblStatusBar.Text -split '\|')) {
+        $t = $part.Trim()
+        if (-not $t) { continue }
+        $val = ($t -split ':', 2)[-1].Trim()
+        $dotCol = if ($val -match '^OK') { $colGreen } elseif ($val -match 'NOT SET|MISSING|FAIL') { $colAmber } else { $colCyan }
+        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($t, $fontSmall)
+        $w = $sz.Width + 30
+        if ($x + $w -gt $s.Width) { break }
+        $path = New-RoundPath ($x + 0.5) 0.5 ($w - 1) 24 12
+        $br = New-Object System.Drawing.SolidBrush($colCard)
+        $g.FillPath($br, $path); $br.Dispose()
+        $pen = New-Object System.Drawing.Pen($colCardEdge, 1)
+        $g.DrawPath($pen, $path); $pen.Dispose(); $path.Dispose()
+        $db = New-Object System.Drawing.SolidBrush($dotCol)
+        $g.FillEllipse($db, ($x + 11), 9, 7, 7); $db.Dispose()
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $t, $fontSmall, (New-Object System.Drawing.Rectangle(($x + 22), 0, ($w - 26), 25)), $colText, $script:txtLeft)
+        $x += $w + 8
+    }
+})
+$form.Controls.Add($statusStrip)
+$lblStatusBar.Add_TextChanged({ $statusStrip.Invalidate() })
+
+# --- Pages ---------------------------------------------------------------------------------
+$pageY = 132
+$pageH = 420
+$script:pages = @{}
+$script:pageInfo = @{
+    play    = @('Play', 'Pick a profile and start the game.')
+    coop    = @('Co-op', 'Your name, the connection to your friend and handy tools.')
+    live    = @('Live session', 'Real-time status and controls while the game runs.')
+    install = @('Install & game', 'Game executable, larp and the co-op mod.')
+    updates = @('Updates & debug', 'New releases from GitHub, roll back and debug options.')
+}
+function New-Page([string]$key) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Location = New-Object System.Drawing.Point($contentX, $pageY)
+    $p.Size = New-Object System.Drawing.Size($contentW, $pageH)
+    $p.BackColor = $colBg
+    $p.Visible = $false
+    $p.AllowDrop = $true
+    Set-DoubleBuffered $p
+    $p.Add_DragEnter({
+        param($s, $e)
+        if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = [System.Windows.Forms.DragDropEffects]::Copy }
+    })
+    $p.Add_DragDrop({
+        param($s, $e)
+        $dropped = $e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
+        if ($dropped -and $dropped.Count -gt 0) {
+            Show-Page 'install'
+            if (-not (Set-ScarlettExePath $dropped[0] -VerifyHash)) { Log-Msg "Dropped item did not contain game_scarlett_master.exe: $($dropped[0])" }
+        }
+    })
+    $form.Controls.Add($p)
+    $script:pages[$key] = $p
+    $p
+}
+function Show-Page([string]$key) {
+    if (-not $script:pages.ContainsKey($key)) { return }
+    $script:curPage = $key
+    foreach ($k in $script:pages.Keys) { $script:pages[$k].Visible = ($k -eq $key) }
+    $lblPageTitle.Text = $script:pageInfo[$key][0]
+    $lblPageSub.Text = $script:pageInfo[$key][1]
+    foreach ($n in $script:navItems) { $n.Invalidate() }
+}
+
+$pgPlay    = New-Page 'play'
+$pgCoop    = New-Page 'coop'
+$pgLive    = New-Page 'live'
+$pgInstall = New-Page 'install'
+$pgUpdates = New-Page 'updates'
+$cardW = $contentW
+$half = [int](($cardW - 16) / 2)
+
+# --- PLAY ----------------------------------------------------------------------------------
+$rbCoop = New-ModeTile $pgPlay 'Online Co-op' 'Separate data-coop\ save, live name HUD over your friend and the F5 co-op menu.' 0 0 $half 104
+$rbSp   = New-ModeTile $pgPlay 'Singleplayer' 'Your normal data\ playthrough. The co-op mod stays completely switched off.' ($half + 16) 0 $half 104
 $lastMode = Get-Val $stCfg 'mode' 'coop'
 if ($lastMode -eq 'sp') { $rbSp.Checked = $true } else { $rbCoop.Checked = $true }
 
-Add-Lbl $cPlay 'Console:' 16 88 55 | Out-Null
-$cbConsole = New-Drop $cPlay 74 85 182 @('Xbox Series X', 'Xbox Series S (Low VRAM)') $(if ((Get-Val $stCfg 'console' 'x') -eq 's') { 1 } else { 0 })
-
-Add-Lbl $cPlay 'FPS Cap:' 270 88 55 | Out-Null
+$cPlay = New-Card $pgPlay 0 120 ($cardW - 300) 172 'Launch options'
+Add-Field $cPlay 'CONSOLE PROFILE' 20 52 220 | Out-Null
+$cbConsole = New-Drop $cPlay 20 72 230 @('Xbox Series X', 'Xbox Series S (Low VRAM)') $(if ((Get-Val $stCfg 'console' 'x') -eq 's') { 1 } else { 0 })
+Add-Field $cPlay 'FPS CAP' 270 52 120 | Out-Null
 $fpsMap = @('30', '40', '60')
 $fpsCur = Get-Val $opt 'frame_rate' '60'
 $fpsIdx = [Array]::IndexOf($fpsMap, $fpsCur); if ($fpsIdx -lt 0) { $fpsIdx = 2 }
-$cbFps = New-Drop $cPlay 328 85 92 @('30 fps', '40 fps', '60 fps') $fpsIdx
+$cbFps = New-Drop $cPlay 270 72 140 @('30 fps', '40 fps', '60 fps') $fpsIdx
+$lblPlayHint = Add-Lbl $cPlay 'Co-op uses its own save folder - your singleplayer progress is never touched.' 20 124 ($cardW - 340) $colMuted
+$lblPlayHint.Font = $fontSmall
 
-$btnPlay = New-StyledBtn $cPlay 'PLAY GAME' 500 30 172 52 $colGreen ([System.Drawing.Color]::White)
+$cGo = New-Card $pgPlay ($cardW - 284) 120 284 172 ''
+$btnPlay = New-StyledBtn $cGo 'PLAY' 20 20 244 82 $colGreen ([System.Drawing.Color]::White)
 $btnPlay.Font = $fontPlay
+$btnPlay.Tag.Radius = 14
+$btnPlay.Tag.Sub = 'Start the selected profile'
 # Fail-safe: same profile, co-op mod switched off (for when the mod crashes or breaks the screen).
-$btnSafe = New-StyledBtn $cPlay 'SAFE START  (mod off)' 500 86 172 24 ([System.Drawing.Color]::FromArgb(92, 70, 28)) $colAmber
+$btnSafe = New-StyledBtn $cGo 'Safe start  (mod off)' 20 114 244 38 ([System.Drawing.Color]::FromArgb(70, 52, 22)) $colAmber
 $btnSafe.Font = $fontBold
 
-# --- CARD 2: Player Name & Online Co-op Settings ---
-$cCoop = New-Card 16 224 688 150 '2. PLAYER NAME && CO-OP SETTINGS  (Synced Live with mods\coop.ini && In-Game HUD/F5)'
+$cTips = New-Card $pgPlay 0 308 $cardW 112 'In game'
+$tipW = [int](($cardW - 40) / 3)
+$tipItems = @(
+    @('F5', 'Co-op menu: invite, connect, teleport'),
+    @('F9', 'Network panel: ping, delay, Player 2'),
+    @("$LAUNCHER_EDITION", 'Both players need the same version')
+)
+for ($i = 0; $i -lt 3; $i++) {
+    $k = Add-Lbl $cTips $tipItems[$i][0] (20 + $i * $tipW) 50 ($tipW - 10) $colHeader
+    $k.Font = $fontSec
+    $d = Add-Lbl $cTips $tipItems[$i][1] (20 + $i * $tipW) 74 ($tipW - 10) $colMuted
+    $d.Font = $fontSmall
+}
 
-Add-Lbl $cCoop 'Player Name:' 16 36 82 $colText | Out-Null
-$tbName = New-TextInput $cCoop 100 33 168 $initName
+# --- CO-OP ---------------------------------------------------------------------------------
+$cCoop = New-Card $pgCoop 0 0 $cardW 124 'Identity' 'Shown in the HUD, the F5 menu and as your host-save id'
+Add-Field $cCoop 'PLAYER NAME' 20 46 260 | Out-Null
+$tbName = New-TextInput $cCoop 20 66 300 $initName
 $tbName.MaxLength = 24
 $tbName.Font = $fontBold
-
-$lblNameHint = Add-Lbl $cCoop 'In-game HUD, F5 menu && Host Save ID' 276 36 208 $colMuted
+$lblNameHint = Add-Lbl $cCoop 'Letters, numbers, spaces - max 24' 20 100 300 $colMuted
 $lblNameHint.Font = $fontSmall
+$chkHud      = New-Toggle $cCoop 'Name HUD over players' 360 62 200 ($initHud -in 'on', 'true', '1', 'yes')
+$chkAutoConn = New-Toggle $cCoop 'Auto-join on start' 570 62 170 ($initAuto -in 'on', 'true', '1', 'yes')
 
-$chkHud = New-Object System.Windows.Forms.CheckBox
-$chkHud.Text = 'Name HUD'
-$chkHud.Location = New-Object System.Drawing.Point(490, 34)
-$chkHud.Size = New-Object System.Drawing.Size(92, 22)
-$chkHud.ForeColor = $colText
-$chkHud.Checked = ($initHud -in 'on', 'true', '1', 'yes')
-$cCoop.Controls.Add($chkHud)
+$cConn = New-Card $pgCoop 0 140 $cardW 160 'Connection' 'Host shares an invite, the friend pastes it'
+Add-Field $cConn 'ROLE' 20 46 120 | Out-Null
+$cbRole = New-Drop $cConn 20 66 120 @('Host', 'Join') $(if ($initRole -eq 'join') { 1 } else { 0 })
+Add-Field $cConn 'HOST IP:PORT' 156 46 220 | Out-Null
+$tbHost = New-TextInput $cConn 156 66 230 (Get-Val $coop 'host' '127.0.0.1:27960')
+Add-Field $cConn 'SESSION TOKEN' 402 46 200 | Out-Null
+$tbToken = New-TextInput $cConn 402 66 200 (Get-Val $coop 'token' 'coop-dev-1234')
+$chkUpnp = New-Toggle $cConn 'UPnP' 622 69 110 ((Get-Val $coop 'upnp' 'on') -in 'on', 'true', '1', 'yes')
 
-$chkAutoConn = New-Object System.Windows.Forms.CheckBox
-$chkAutoConn.Text = 'Auto-Join'
-$chkAutoConn.Location = New-Object System.Drawing.Point(586, 34)
-$chkAutoConn.Size = New-Object System.Drawing.Size(88, 22)
-$chkAutoConn.ForeColor = $colText
-$chkAutoConn.Checked = ($initAuto -in 'on', 'true', '1', 'yes')
-$cCoop.Controls.Add($chkAutoConn)
+$bw = [int](($cardW - 40 - 4 * 10) / 5)
+$btnSaveCoop  = New-StyledBtn $cConn 'Save && apply live' 20 112 $bw 34 $colCyan
+$btnCopyInv   = New-StyledBtn $cConn 'Copy invite' (20 + ($bw + 10)) 112 $bw 34 $colBtn
+$btnPasteInv  = New-StyledBtn $cConn 'Paste invite && join' (20 + 2 * ($bw + 10)) 112 $bw 34 $colBtn
+$btnClone     = New-StyledBtn $cConn $(if ($initRole -eq 'join') { 'Use Host Save' } else { 'Reset Co-op Save' }) (20 + 3 * ($bw + 10)) 112 $bw 34 $colBtn
+$btnBot       = New-StyledBtn $cConn 'Solo bot' (20 + 4 * ($bw + 10)) 112 $bw 34 $colBtn
 
-Add-Lbl $cCoop 'Role:' 16 67 36 | Out-Null
-$cbRole = New-Drop $cCoop 54 64 88 @('Host', 'Join') $(if ($initRole -eq 'join') { 1 } else { 0 })
+$cTools = New-Card $pgCoop 0 316 $cardW 104 'Tools'
+$btnFirewall  = New-StyledBtn $cTools 'Allow firewall (UDP 27960)' 20 52 200 34 $colBtn
+$btnUpnpTest  = New-StyledBtn $cTools 'Test UPnP' 230 52 120 34 $colBtn
+$btnLogs      = New-StyledBtn $cTools 'Open logs' 360 52 120 34 $colBtn
+$btnClean     = New-StyledBtn $cTools 'Clean up folder' 490 52 130 34 $colBtn
+$btnPack      = New-StyledBtn $cTools 'Build zips' 630 52 ($cardW - 650) 34 $colBtn
 
-Add-Lbl $cCoop 'Host IP:Port:' 152 67 78 | Out-Null
-$tbHost = New-TextInput $cCoop 232 64 176 (Get-Val $coop 'host' '127.0.0.1:27960')
-
-Add-Lbl $cCoop 'Token:' 418 67 44 | Out-Null
-$tbToken = New-TextInput $cCoop 464 64 134 (Get-Val $coop 'token' 'coop-dev-1234')
-
-$chkUpnp = New-Object System.Windows.Forms.CheckBox
-$chkUpnp.Text = 'UPnP'
-$chkUpnp.Location = New-Object System.Drawing.Point(608, 65)
-$chkUpnp.Size = New-Object System.Drawing.Size(66, 22)
-$chkUpnp.ForeColor = $colText
-$chkUpnp.Checked = ((Get-Val $coop 'upnp' 'on') -in 'on', 'true', '1', 'yes')
-$cCoop.Controls.Add($chkUpnp)
-
-$btnSaveCoop  = New-StyledBtn $cCoop 'Save && Apply Live' 16 95 142 26 $colCyan ([System.Drawing.Color]::FromArgb(12, 16, 24))
-$btnSaveCoop.Font = $fontBold
-$btnCopyInv   = New-StyledBtn $cCoop 'Copy Invite (IP | Token)' 164 95 162 26 $colBtn
-$btnPasteInv  = New-StyledBtn $cCoop 'Paste Invite && Join' 332 95 140 26 $colBtn
-$btnClone     = New-StyledBtn $cCoop $(if ($initRole -eq 'join') { 'Use Host Save' } else { 'Reset Co-op Save' }) 478 95 118 26 $colBtn
-$btnBot       = New-StyledBtn $cCoop 'Solo Bot' 602 95 70 26 $colBtn
-
-$btnFirewall  = New-StyledBtn $cCoop 'Allow Host Firewall (UDP 27960)' 16 124 212 22 $colBtn
-$btnUpnpTest  = New-StyledBtn $cCoop 'Test UPnP' 234 124 96 22 $colBtn
-$btnLogs      = New-StyledBtn $cCoop 'Open Logs' 336 124 98 22 $colBtn
-$btnClean     = New-StyledBtn $cCoop 'Clean Up Folder' 440 124 124 22 $colBtn
-$btnPack      = New-StyledBtn $cCoop 'Build Zips' 570 124 102 22 $colBtn
-
-# --- CARD 3: Live In-Game Co-op Companion ---
-$cLive = New-Card 16 382 688 108 '3. LIVE MULTIPLAYER COMPANION  (Real-Time Mod Telemetry && Controls)'
-
-$lblLiveConn = Add-Lbl $cLive 'GAME: Not running  —  Launch Online Co-op to see live players, ping, UPnP invite & controls.' 16 32 656 $colMuted
-$lblLiveConn.Font = $fontBold
+# --- LIVE ----------------------------------------------------------------------------------
+$cLive = New-Card $pgLive 0 0 $cardW 140 'Status'
+$lblLiveConn = Add-Lbl $cLive 'GAME: Not running  —  Launch Online Co-op to see live players, ping, UPnP invite & controls.' 20 50 ($cardW - 40) $colMuted
+$lblLiveConn.Font = $fontSec
+$lblLiveConn.Size = New-Object System.Drawing.Size(($cardW - 40), 26)
 $lblLiveConn.UseMnemonic = $false  # show "&" in the live text as-is
+$lblLiveStats = Add-Lbl $cLive 'You: ---   |   Peer: ---' 20 84 ($cardW - 40) $colText
+$lblLiveStats.Font = $fontMain
+$lblLiveStats.Size = New-Object System.Drawing.Size(($cardW - 40), 42)
 
-$lblLiveStats = Add-Lbl $cLive 'You: ---   |   Peer: ---' 16 54 656 $colText
-$lblLiveStats.Font = $fontSmall
-
-$btnLiveNet   = New-StyledBtn $cLive 'Connect / Host Live' 16 76 146 24 $colBtnLive
-$btnLiveTp    = New-StyledBtn $cLive 'Teleport to Peer' 168 76 134 24 $colBtnLive
-$btnLiveCash  = New-StyledBtn $cLive 'Send $1,000' 308 76 106 24 $colBtnLive
-$btnLiveMenu  = New-StyledBtn $cLive 'Toggle F5 Menu' 420 76 122 24 $colBtnLive
-$btnLiveSave  = New-StyledBtn $cLive 'Save P2 on Host' 548 76 124 24 $colBtnLive
-
+$cLiveCtl = New-Card $pgLive 0 156 $cardW 150 'Controls' 'Work while the game runs in Online Co-op'
+$lw = [int](($cardW - 40 - 2 * 12) / 3)
+$btnLiveNet   = New-StyledBtn $cLiveCtl 'Connect / Host Live' 20 52 $lw 36 $colBtnLive
+$btnLiveTp    = New-StyledBtn $cLiveCtl 'Teleport to Peer' (20 + $lw + 12) 52 $lw 36 $colBtnLive
+$btnLiveCash  = New-StyledBtn $cLiveCtl 'Send $1,000' (20 + 2 * ($lw + 12)) 52 $lw 36 $colBtnLive
+$btnLiveMenu  = New-StyledBtn $cLiveCtl 'Toggle F5 menu' 20 98 $lw 36 $colBtnLive
+$btnLiveSave  = New-StyledBtn $cLiveCtl 'Save P2 on host' (20 + $lw + 12) 98 $lw 36 $colBtnLive
+$btnResync    = New-StyledBtn $cLiveCtl 'Resync Player 2' (20 + 2 * ($lw + 12)) 98 $lw 36 $colBtnLive
+$btnResync.Enabled = $false
 foreach ($b in @($btnLiveNet, $btnLiveTp, $btnLiveCash, $btnLiveMenu, $btnLiveSave)) {
     $b.Enabled = $false
 }
+$cLiveHelp = New-Card $pgLive 0 322 $cardW 98 'Stuck or rubber-banding?'
+$lh = Add-Lbl $cLiveHelp 'Use Resync Player 2 first. If the screen breaks or the game crashes, go to Play and use Safe start (mod off), then send logs\coop-mod.log.' 20 50 ($cardW - 40) $colMuted
+$lh.Size = New-Object System.Drawing.Size(($cardW - 40), 40)
 
-# --- CARD 4: Auto-Download, Scarlett EXE & Fix Everything ---
-$cUpd = New-Card 16 498 688 166 '4. AUTO-INSTALL, SCARLETT EXE && UPDATES  (Auto-Pulls larp + Mod + Verifies game_scarlett_master.exe)'
-
-Add-Lbl $cUpd 'Scarlett EXE:' 16 35 86 $colText | Out-Null
-$tbScarlett = New-TextInput $cUpd 106 32 346 ''
+# --- INSTALL -------------------------------------------------------------------------------
+$cUpd = New-Card $pgInstall 0 0 $cardW 140 'Game executable' 'Drag & drop game_scarlett_master.exe anywhere'
+Add-Field $cUpd 'GAME_SCARLETT_MASTER.EXE' 20 46 300 | Out-Null
+$tbScarlett = New-TextInput $cUpd 20 66 ($cardW - 300) ''
 $tbScarlett.ReadOnly = $true
-$btnFindGame = New-StyledBtn $cUpd 'Auto-Find EXE' 458 31 106 26 $colBtnLive
-$btnGameDir  = New-StyledBtn $cUpd 'Browse EXE...' 570 31 102 26 $colBtn
+$btnFindGame = New-StyledBtn $cUpd 'Auto-find' ($cardW - 268) 66 120 34 $colBtnLive
+$btnGameDir  = New-StyledBtn $cUpd 'Browse...' ($cardW - 138) 66 118 34 $colBtn
+$lblScarlettBadge = Add-Lbl $cUpd 'Drag && drop game_scarlett_master.exe here' 20 108 ($cardW - 40) $colMuted
+$lblScarlettBadge.Font = $fontBold
 
-Add-Lbl $cUpd 'larp Channel:' 16 66 86 | Out-Null
+$cSrc = New-Card $pgInstall 0 156 $cardW 116 'Sources'
+Add-Field $cSrc 'LARP CHANNEL' 20 46 300 | Out-Null
 $chanKeys = @('auto', 'nvidia', 'amd-official', 'amd-iceboerg')
 $chanLabels = @(
-    "Auto-Detect GPU ($gpuVendor)",
+    "Auto-detect GPU ($gpuVendor)",
     'NVIDIA — Official gamingwithhomie/larp',
     'AMD — Official gamingwithhomie/larp (AMD)',
     'AMD — iceboerg00/larp-amd (4.x)'
 )
 $curChan = Get-Val $srcCfg 'larp_channel' 'auto'
 $chanIdx = [Array]::IndexOf($chanKeys, $curChan); if ($chanIdx -lt 0) { $chanIdx = 0 }
-$cbChan = New-Drop $cUpd 106 63 346 $chanLabels $chanIdx
+$cbChan = New-Drop $cSrc 20 66 340 $chanLabels $chanIdx
+Add-Field $cSrc 'CO-OP MOD (GOOGLE DRIVE LINK OR FILE ID)' 380 46 340 | Out-Null
+$tbDrive = New-TextInput $cSrc 380 66 ($cardW - 400) (Get-Val $srcCfg 'gdrive_mod_url' 'PASTE_GOOGLE_DRIVE_LINK_OR_FILE_ID_HERE')
 
-$lblScarlettBadge = Add-Lbl $cUpd 'Drag && drop game_scarlett_master.exe here' 458 66 216 $colMuted
-$lblScarlettBadge.Font = $fontSmall
+$cFix = New-Card $pgInstall 0 288 $cardW 132 'Repair & install' 'Missing pieces are downloaded automatically'
+$fw = [int](($cardW - 40 - 2 * 12) / 3)
+$btnFixAll   = New-StyledBtn $cFix 'Fix && install everything' 20 56 $fw 46 $colCyan
+$btnFixAll.Tag.Sub = 'larp + mod + game check'
+$btnUpdLarp  = New-StyledBtn $cFix 'Update larp (GitHub)' (20 + $fw + 12) 56 $fw 46 $colBtn
+$btnUpdMod   = New-StyledBtn $cFix 'Update mod (Google Drive)' (20 + 2 * ($fw + 12)) 56 $fw 46 $colBtn
 
-Add-Lbl $cUpd 'Drive Mod URL / ID:' 16 97 118 | Out-Null
-$tbDrive = New-TextInput $cUpd 136 94 536 (Get-Val $srcCfg 'gdrive_mod_url' 'PASTE_GOOGLE_DRIVE_LINK_OR_FILE_ID_HERE')
-
-$btnFixAll   = New-StyledBtn $cUpd 'FIX && INSTALL EVERYTHING (1-Click)' 16 126 238 30 $colCyan ([System.Drawing.Color]::FromArgb(12, 16, 24))
-$btnFixAll.Font = $fontBold
-$btnUpdLarp  = New-StyledBtn $cUpd 'Update larp (GitHub)' 262 126 200 30 $colBtn
-$btnUpdMod   = New-StyledBtn $cUpd 'Update Mod (Google Drive)' 470 126 202 30 $colBtn
-
-# --- CARD 5: Updates, Debug & Fail-safe ---
-$cDbg = New-Card 16 672 688 118 '5. UPDATES, DEBUG && FAIL-SAFE  (GitHub releases, network debug panel, roll back)'
-
-$lblUpd = Add-Lbl $cDbg "Installed: $LAUNCHER_EDITION  |  Updates: not checked yet" 16 33 440 $colText
-$lblUpd.Font = $fontBold
+# --- UPDATES & DEBUG -----------------------------------------------------------------------
+$cDbg = New-Card $pgUpdates 0 0 $cardW 152 'Co-op updates' 'From the project''s GitHub releases'
+$lblUpd = Add-Lbl $cDbg "Installed: $LAUNCHER_EDITION  |  Updates: not checked yet" 20 50 ($cardW - 40) $colText
+$lblUpd.Font = $fontSec
+$lblUpd.Size = New-Object System.Drawing.Size(($cardW - 40), 26)
 $lblUpd.AutoEllipsis = $true
-$btnUpdCheck = New-StyledBtn $cDbg 'Check Now' 462 30 100 24 $colBtnLive
-$btnUpdNotes = New-StyledBtn $cDbg 'Release Page' 568 30 104 24 $colBtn
-
-$chkUpdAuto = New-Object System.Windows.Forms.CheckBox
-$chkUpdAuto.Text = 'Check on start'
-$chkUpdAuto.Location = New-Object System.Drawing.Point(16, 60)
-$chkUpdAuto.Size = New-Object System.Drawing.Size(116, 22)
-$chkUpdAuto.ForeColor = $colText
-$chkUpdAuto.Checked = ((Get-Val $updCfg 'auto_check' 'on') -in $onValues)
-$cDbg.Controls.Add($chkUpdAuto)
-
-$chkUpdAutoInstall = New-Object System.Windows.Forms.CheckBox
-$chkUpdAutoInstall.Text = 'Auto-install'
-$chkUpdAutoInstall.Location = New-Object System.Drawing.Point(134, 60)
-$chkUpdAutoInstall.Size = New-Object System.Drawing.Size(100, 22)
-$chkUpdAutoInstall.ForeColor = $colText
-$chkUpdAutoInstall.Checked = ((Get-Val $updCfg 'auto_install' 'off') -in $onValues)
-$cDbg.Controls.Add($chkUpdAutoInstall)
-
-$btnUpdInstall  = New-StyledBtn $cDbg 'Install Update' 240 58 130 24 $colCyan ([System.Drawing.Color]::FromArgb(12, 16, 24))
-$btnUpdInstall.Font = $fontBold
+$btnUpdInstall  = New-StyledBtn $cDbg 'Install update' 20 94 160 38 $colCyan
 $btnUpdInstall.Enabled = $false
-$btnUpdSkip     = New-StyledBtn $cDbg 'Skip Version' 376 58 100 24 $colBtn
+$btnUpdSkip     = New-StyledBtn $cDbg 'Skip version' 190 94 130 38 $colBtn
 $btnUpdSkip.Enabled = $false
-$btnRollback    = New-StyledBtn $cDbg 'Roll Back Last Update' 482 58 190 24 $colBtn
+$btnRollback    = New-StyledBtn $cDbg 'Roll back last update' 330 94 180 38 $colBtn
+$btnUpdCheck    = New-StyledBtn $cDbg 'Check now' 520 94 100 38 $colBtnLive
+$btnUpdNotes    = New-StyledBtn $cDbg 'Release page' 630 94 ($cardW - 650) 38 $colBtn
+$btnUpdInstall.Add_EnabledChanged({ $navUpdates.Tag.Badge = $btnUpdInstall.Enabled; $navUpdates.Invalidate() })
 
-$chkDbgPanel = New-Object System.Windows.Forms.CheckBox
-$chkDbgPanel.Text = 'In-game debug panel (F9)'
-$chkDbgPanel.Location = New-Object System.Drawing.Point(16, 88)
-$chkDbgPanel.Size = New-Object System.Drawing.Size(172, 22)
-$chkDbgPanel.ForeColor = $colText
-$chkDbgPanel.Checked = ((Get-Val $coop 'debug_overlay' 'off') -in $onValues)
-$cDbg.Controls.Add($chkDbgPanel)
+$cPrefs = New-Card $pgUpdates 0 168 $cardW 160 'Preferences'
+$chkUpdAuto        = New-Toggle $cPrefs 'Check for updates on start' 20 50 300 ((Get-Val $updCfg 'auto_check' 'on') -in $onValues)
+$chkUpdAutoInstall = New-Toggle $cPrefs 'Install updates automatically' 20 84 300 ((Get-Val $updCfg 'auto_install' 'off') -in $onValues)
+$chkHostSync       = New-Toggle $cPrefs 'Join: sync the host''s story first' 20 118 300 ((Get-Val $coop 'sync_host_save' 'on') -notin @('off', 'false', '0', 'no'))
+$chkDbgPanel       = New-Toggle $cPrefs 'In-game network panel (F9)' 380 50 300 ((Get-Val $coop 'debug_overlay' 'off') -in $onValues)
+$chkDbgLog         = New-Toggle $cPrefs 'Detailed debug log' 380 84 300 ((Get-Val $coop 'log_level' 'info') -in @('debug', 'trace'))
 
-$chkDbgLog = New-Object System.Windows.Forms.CheckBox
-$chkDbgLog.Text = 'Debug log'
-$chkDbgLog.Location = New-Object System.Drawing.Point(190, 88)
-$chkDbgLog.Size = New-Object System.Drawing.Size(84, 22)
-$chkDbgLog.ForeColor = $colText
-$chkDbgLog.Checked = ((Get-Val $coop 'log_level' 'info') -in @('debug', 'trace'))
-$cDbg.Controls.Add($chkDbgLog)
-
-$chkHostSync = New-Object System.Windows.Forms.CheckBox
-$chkHostSync.Text = 'Join: sync Host story'
-$chkHostSync.Location = New-Object System.Drawing.Point(276, 88)
-$chkHostSync.Size = New-Object System.Drawing.Size(150, 22)
-$chkHostSync.ForeColor = $colText
-$chkHostSync.Checked = ((Get-Val $coop 'sync_host_save' 'on') -notin @('off', 'false', '0', 'no'))
-$cDbg.Controls.Add($chkHostSync)
-
-$btnResync  = New-StyledBtn $cDbg 'Resync P2' 430 86 92 24 $colBtnLive
-$btnResync.Enabled = $false
-$btnModLog  = New-StyledBtn $cDbg 'Open coop-mod.log' 528 86 144 24 $colBtn
+$cDiag = New-Card $pgUpdates 0 344 $cardW 76 ''
+$lblDiag = Add-Lbl $cDiag 'Something off? Send this file to the other player:' 20 28 400 $colMuted
+$btnModLog  = New-StyledBtn $cDiag 'Open coop-mod.log' ($cardW - 200) 20 180 36 $colBtn
 
 $tip = New-Object System.Windows.Forms.ToolTip
 $tip.SetToolTip($btnSafe, 'Starts the selected profile with the co-op mod switched OFF. Use it if the mod crashes the game or breaks the screen.')
@@ -507,19 +952,26 @@ $tip.SetToolTip($chkDbgPanel, 'Live ping, jitter, playback delay, guessed-ahead 
 $tip.SetToolTip($chkDbgLog, 'Writes extra detail to logs\coop-mod.log (use when reporting a problem).')
 $tip.SetToolTip($chkHostSync, 'When joining, download the Host''s current story save before the game starts.')
 $tip.SetToolTip($btnResync, 'Fail-safe: clears Player 2''s buffered movement when they are stuck or rubber-banding.')
+$tip.SetToolTip($btnCopyInv, 'Copies "IP | token" so your friend can paste it.')
 
-# --- Live Activity Log Box ---
+# --- Activity log --------------------------------------------------------------------------
+$cLog = New-Card $form $contentX 568 $contentW 172 'Activity'
+$cLog.BackColor = $colBg
 $tbLog = New-Object System.Windows.Forms.TextBox
-$tbLog.Location = New-Object System.Drawing.Point(16, 798)
-$tbLog.Size = New-Object System.Drawing.Size(688, 106)
+$tbLog.Location = New-Object System.Drawing.Point(18, 44)
+$tbLog.Size = New-Object System.Drawing.Size(($contentW - 36), 114)
 $tbLog.Multiline = $true
 $tbLog.ReadOnly = $true
-$tbLog.ScrollBars = 'Vertical'
-$tbLog.BackColor = $colInput
-$tbLog.ForeColor = [System.Drawing.Color]::FromArgb(186, 224, 212)
+$tbLog.ScrollBars = 'None'   # the mouse wheel still scrolls; the newest line is always shown
+$tbLog.BackColor = $colCard
+$tbLog.ForeColor = New-Rgb 176 214 204
 $tbLog.Font = $fontMono
-$tbLog.BorderStyle = 'FixedSingle'
-$form.Controls.Add($tbLog)
+$tbLog.BorderStyle = 'None'
+$tbLog.Add_HandleCreated({ Set-DarkTheme $this })
+$cLog.Controls.Add($tbLog)
+
+Show-Page 'play'
+$form.ActiveControl = $btnPlay
 
 # --- Live IPC State ---
 $script:liveStatus = $null
@@ -1911,5 +2363,5 @@ $script:suppressDbgEvents = $false
 Refresh-Status
 Refresh-LivePanel
 Log-Msg "Launcher ready. Detected $gpuVendor ($gpuName) | Player: $initName."
-Log-Msg 'Set your Player Name above, click "Save & Apply Live" anytime, or hit PLAY GAME!'
+Log-Msg 'Set your name on the Co-op page ("Save & apply live" works while playing), then hit PLAY.'
 [void]$form.ShowDialog()
