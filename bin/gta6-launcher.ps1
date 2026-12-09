@@ -45,7 +45,7 @@ $backupsDir   = Join-Path $Root 'backups'
 # The newest release's larp-coop-mod-pack.zip (+ GTA6-Coop-Launcher.exe) is installed on request
 # (or automatically if enabled); a backup is always made first and "Roll Back" restores it.
 # Keep LAUNCHER_EDITION equal to the release tag this launcher is published in.
-$LAUNCHER_EDITION = 'v4.1.4'
+$LAUNCHER_EDITION = 'v4.3.2'
 $BASE_RELEASE_TAG = 'v4.0.0'
 $UPDATE_REPO      = 'marcuslennander-svg/larp-gta6-coop'
 # LARP_COOP_UPDATE_API may point at another URL or a local JSON file (used for testing).
@@ -984,7 +984,7 @@ $cSrc = New-Card $pgInstall 0 156 $cardW 116 'Sources'
 Add-Field $cSrc 'LARP CHANNEL' 20 46 300 | Out-Null
 $chanKeys = @('auto', 'nvidia', 'amd-official', 'amd-iceboerg')
 $chanLabels = @(
-    "Auto-detect GPU ($gpuVendor)",
+    "Auto: larp-amd (recommended, any GPU)",
     'NVIDIA — Official gamingwithhomie/larp',
     'AMD — Official gamingwithhomie/larp (AMD)',
     'AMD — iceboerg00/larp-amd (4.x)'
@@ -1023,6 +1023,7 @@ $chkUpdAutoInstall = New-Toggle $cPrefs 'Install updates automatically' 20 84 30
 $chkHostSync       = New-Toggle $cPrefs 'Join: sync the host''s story first' 20 118 300 ((Get-Val $coop 'sync_host_save' 'on') -notin @('off', 'false', '0', 'no'))
 $chkDbgPanel       = New-Toggle $cPrefs 'In-game network panel (F9)' 380 50 300 ((Get-Val $coop 'debug_overlay' 'off') -in $onValues)
 $chkDbgLog         = New-Toggle $cPrefs 'Detailed debug log' 380 84 300 ((Get-Val $coop 'log_level' 'info') -in @('debug', 'trace'))
+$chkLarpAuto       = New-Toggle $cPrefs 'Keep larp up to date automatically' 380 118 300 ((Get-Val $updCfg 'larp_auto_update' 'on') -in $onValues)
 
 $cDiag = New-Card $pgUpdates 0 344 $cardW 76 ''
 $lblDiag = Add-Lbl $cDiag 'Something off? Send this file to the other player:' 20 28 400 $colMuted
@@ -1033,6 +1034,7 @@ $tip.SetToolTip($btnSafe, 'Starts the selected profile with the co-op mod switch
 $tip.SetToolTip($btnUpdInstall, 'Backs up your current mod + launcher, then installs the new release. Roll Back restores the backup.')
 $tip.SetToolTip($btnRollback, 'Restores the files saved before the last update (also works for Update Mod).')
 $tip.SetToolTip($chkUpdAutoInstall, 'Install new releases automatically on start (a backup is still made).')
+$tip.SetToolTip($chkLarpAuto, 'On start, download and install the newest larp-amd (or the LARP CHANNEL picked on the Install page). A backup is made first; Roll back last update restores it.')
 $tip.SetToolTip($chkDbgPanel, 'Live ping, jitter, playback delay, guessed-ahead %, packets and Player 2 distance under the HUD badge. F9 toggles it in-game.')
 $tip.SetToolTip($chkDbgLog, 'Writes extra detail to logs\coop-mod.log (use when reporting a problem).')
 $tip.SetToolTip($chkHostSync, 'When joining, download the Host''s current story save before the game starts.')
@@ -1204,7 +1206,9 @@ function Refresh-Status {
         }
     }
     $hasCoopSave = Test-Path -LiteralPath (Join-Multi @($Root, 'data-coop', '7952987A', 'saves'))
-    $sLarp = if ($hasLarp) { 'larp.exe: OK' } else { 'larp.exe: AUTO-INSTALL' }
+    $larpTag = Get-Val (Read-SimpleIni $updatesIni) 'larp_installed' ''
+    $sLarp = if ($script:larpDl) { "larp: updating to $($script:larpDl.Rel.Tag) ($(Get-LarpDownloadPercent)%)" }
+             elseif ($hasLarp -and $larpTag) { "larp: $larpTag" } elseif ($hasLarp) { 'larp.exe: OK' } else { 'larp.exe: AUTO-INSTALL' }
     $sMod  = if ($hasDll)  { 'coop_mod.dll: OK' } else { 'coop_mod.dll: AUTO-INSTALL' }
     $sGame = if ($hasGame) { 'Scarlett EXE: OK' } else { 'Scarlett EXE: NOT SET' }
     $sSave = if ($hasCoopSave) { 'Co-op Save: OK' } else { 'Co-op Save: auto-clone' }
@@ -1427,85 +1431,287 @@ function Prompt-GameDir {
     $true
 }
 
+# --- larp (the game runtime) from GitHub ---
+# "Auto" follows iceboerg00/larp-amd: the build the co-op mod is developed and tested on; its
+# README says it runs on NVIDIA and AMD cards. The other channels stay for anyone who picks them.
+$LARP_REPOS = @{ 'amd-iceboerg' = 'iceboerg00/larp-amd'; 'nvidia' = 'gamingwithhomie/larp'; 'amd-official' = 'gamingwithhomie/larp' }
+$script:larpTask = $null
+$script:larpClient = $null
+$script:larpChan = ''
+$script:larpDl = $null
+
+function Get-LarpChannel {
+    $chan = $chanKeys[$cbChan.SelectedIndex]
+    if ($chan -eq 'auto') { return 'amd-iceboerg' }
+    $chan
+}
+
+function Get-LarpReleasesApi([string]$Chan) {
+    # LARP_COOP_LARP_API may point at another URL or a local JSON file (used for testing).
+    if ($env:LARP_COOP_LARP_API) { return $env:LARP_COOP_LARP_API }
+    "https://api.github.com/repos/$($LARP_REPOS[$Chan])/releases?per_page=15"
+}
+
+function ConvertTo-UtcTime($Value) {
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $t = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$t)) { return $t }
+    [datetime]::MinValue
+}
+
+# The newest published release (no drafts, no pre-releases) of the channel that has a Windows zip.
+function Select-LarpRelease($Rels, [string]$Chan, [bool]$HasExisting) {
+    $best = $null
+    foreach ($r in @($Rels)) {
+        if ($r.draft -or $r.prerelease) { continue }
+        $assets = @($r.assets)
+        if ($Chan -eq 'amd-iceboerg') {
+            $a = $assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+        } else {
+            $gpuPat = if ($Chan -eq 'amd-official') { 'windows-amd' } else { 'windows-nvidia' }
+            $kindPat = if ($HasExisting) { 'UPDATE\.zip$' } else { 'FULL\.zip$' }
+            $a = $assets | Where-Object { $_.name -match $gpuPat -and $_.name -match $kindPat } | Select-Object -First 1
+            if (-not $a) { $a = $assets | Where-Object { $_.name -match $gpuPat -and $_.name -match 'FULL\.zip$' } | Select-Object -First 1 }
+        }
+        if (-not $a) { continue }
+        $pub = ConvertTo-UtcTime $r.published_at
+        if (-not $best -or $pub -gt $best.Published) {
+            $best = [pscustomobject]@{
+                Tag = [string]$r.tag_name; Published = $pub; Page = [string]$r.html_url; Repo = $LARP_REPOS[$Chan]
+                Asset = [pscustomobject]@{ Name = [string]$a.name; Size = [long]$a.size; Url = [string]$a.browser_download_url }
+            }
+        }
+    }
+    $best
+}
+
+function Test-LarpHasRuntime {
+    (Test-Path -LiteralPath (Join-Path $binDir 'larp.exe')) -and (Test-Path -LiteralPath (Join-Path $binDir 'SDL3.dll'))
+}
+
+# Is $Rel newer than the larp in bin\? The updater records what it installed; for a larp put in
+# by hand (or by an older launcher) larp.exe's own date is compared with the release date.
+function Test-LarpUpdateNeeded($Rel) {
+    $exe = Join-Path $binDir 'larp.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return $true }
+    $cfg = Read-SimpleIni $updatesIni
+    $inst = Get-Val $cfg 'larp_installed' ''
+    if ($inst) {
+        # Another channel picked on the Install page: install its build.
+        $instRepo = Get-Val $cfg 'larp_installed_repo' ''
+        if ($instRepo -and $instRepo -ne $Rel.Repo) { return $true }
+        if ($inst -eq $Rel.Tag) { return $false }
+        $instPub = ConvertTo-UtcTime (Get-Val $cfg 'larp_installed_published' '')
+        return ($Rel.Published -gt $instPub)
+    }
+    $exeTime = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
+    if ($Rel.Published -gt $exeTime.AddHours(2)) { return $true }
+    Set-UpdateKeys @{ larp_installed = $Rel.Tag; larp_installed_published = $Rel.Published.ToString('s'); larp_installed_repo = $Rel.Repo }
+    $false
+}
+
+# Saves every runtime file the new larp replaces (bin\...), in the same form as the co-op
+# backups, so "Roll Back Last Update" and the folder's RESTORE.cmd bring the old larp back.
+function New-LarpBackup([string]$SrcBinDir, [string]$Tag) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $dir = Join-Path $backupsDir "before-larp-$Tag-$stamp"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $rels = New-Object System.Collections.Generic.List[string]
+    $srcFull = (Get-Item -LiteralPath $SrcBinDir).FullName.TrimEnd('\')
+    foreach ($f in Get-ChildItem -LiteralPath $SrcBinDir -Recurse -File) {
+        $rel = 'bin\' + $f.FullName.Substring($srcFull.Length + 1)
+        if (Test-Path -LiteralPath (Join-Path $Root $rel)) { $rels.Add($rel) }
+    }
+    $shaderDst = Join-Path $binDir 'shader-replace'
+    if ((Test-Path -LiteralPath (Join-Path $SrcBinDir 'shader-replace')) -and (Test-Path -LiteralPath $shaderDst)) {
+        foreach ($f in Get-ChildItem -LiteralPath $shaderDst -Recurse -File) {
+            $rel = 'bin\' + $f.FullName.Substring($binDir.TrimEnd('\').Length + 1)
+            if (-not $rels.Contains($rel)) { $rels.Add($rel) }
+        }
+    }
+    foreach ($rel in @('BUILD.txt', 'README.txt', 'launcher-updates.ini')) {
+        if (Test-Path -LiteralPath (Join-Path $Root $rel)) { $rels.Add($rel) }
+    }
+    foreach ($rel in $rels) {
+        $dst = Join-Path $dir $rel
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $Root $rel) -Destination $dst -Force
+    }
+    $was = Get-Val (Read-SimpleIni $updatesIni) 'larp_installed' 'unknown'
+    Set-Content -LiteralPath (Join-Path $dir 'backup.ini') -Encoding ASCII -Value @(
+        "reason = larp $Tag", "created = $(Get-Date -Format s)", "edition = larp $was", 'launcher_exe = ')
+    Set-Content -LiteralPath (Join-Path $dir 'files.txt') -Value $rels -Encoding ASCII
+    $cmd = @('@echo off', 'rem Puts back the larp files saved in this folder. Close the game first.', 'cd /d "%~dp0"')
+    foreach ($rel in $rels) { $cmd += "copy /y `"$rel`" `"..\..\$rel`" >nul" }
+    $cmd += @('echo Restored. Start the launcher again.', 'pause')
+    Set-Content -LiteralPath (Join-Path $dir 'RESTORE.cmd') -Value $cmd -Encoding ASCII
+    # A larp backup is large: keep the 2 newest.
+    Get-ChildItem -LiteralPath $backupsDir -Directory -Filter 'before-larp-*' |
+        Sort-Object CreationTime -Descending | Select-Object -Skip 2 |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    Log-Msg "Backup saved: backups\$(Split-Path -Leaf $dir)  ($($rels.Count) files)"
+    $dir
+}
+
+# Installs a downloaded larp release zip into bin\ (saves, cache, options.ini and mods are kept).
+function Install-LarpZip($Rel, [string]$Zip) {
+    if (Get-Process -Name 'larp' -ErrorAction SilentlyContinue) {
+        throw 'GTA VI is running. larp is updated the next time the launcher starts with the game closed.'
+    }
+    $len = (Get-Item -LiteralPath $Zip).Length
+    if ($Rel.Asset.Size -gt 0 -and $len -ne $Rel.Asset.Size) { throw "the download is incomplete ($len of $($Rel.Asset.Size) bytes)." }
+    if (-not (Test-FileMagic $Zip ([byte[]](0x50, 0x4B)))) { throw 'the download is not a ZIP file.' }
+    $extDir = Join-Path (Split-Path -Parent $Zip) 'extract'
+    New-Item -ItemType Directory -Force $extDir | Out-Null
+    Log-Msg "Extracting larp $($Rel.Tag) (saves, cache, options.ini and mods are kept)..."
+    # ZipFile is many times faster than Expand-Archive on a 120 MB zip (and refuses paths outside extDir).
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $extDir)
+
+    $larpExeFound = Get-ChildItem -LiteralPath $extDir -Recurse -Filter 'larp.exe' | Select-Object -First 1
+    if (-not $larpExeFound) { throw 'the zip has no larp.exe - nothing was changed.' }
+    $srcBinDir = $larpExeFound.Directory.FullName
+    $srcRoot   = if ($larpExeFound.Directory.Name -ieq 'bin') { $larpExeFound.Directory.Parent.FullName } else { $srcBinDir }
+
+    $null = New-LarpBackup $srcBinDir $Rel.Tag
+    if ($srcBinDir -ne $srcRoot) {
+        $srcShaderRep = Join-Path $srcBinDir 'shader-replace'
+        $dstShaderRep = Join-Path $binDir 'shader-replace'
+        if ((Test-Path -LiteralPath $srcShaderRep) -and (Test-Path -LiteralPath $dstShaderRep)) {
+            Remove-Item -LiteralPath $dstShaderRep -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -Path (Join-Path $srcBinDir '*') -Destination $binDir -Recurse -Force
+    } else {
+        Copy-Item -LiteralPath $larpExeFound.FullName -Destination (Join-Path $binDir 'larp.exe') -Force
+    }
+    foreach ($meta in @('BUILD.txt', 'README.txt')) {
+        $mSrc = Join-Path $srcRoot $meta
+        if (Test-Path -LiteralPath $mSrc) { Copy-Item -LiteralPath $mSrc -Destination (Join-Path $Root $meta) -Force }
+    }
+    Set-UpdateKeys @{ larp_installed = $Rel.Tag; larp_installed_published = $Rel.Published.ToString('s'); larp_installed_repo = $Rel.Repo }
+    Log-Msg "SUCCESS: larp updated to $($Rel.Tag) ($($Rel.Asset.Name)). 'Roll back last update' brings the old larp back."
+}
+
+# Manual "Update larp (GitHub)" and first-time installs: waits for the download.
 function Install-LarpFromGitHub([switch]$ForceFull) {
     Save-AllSettings
-    $chan = $chanKeys[$cbChan.SelectedIndex]
-    if ($chan -eq 'auto') {
-        $chan = if ($isAmd) { 'amd-official' } else { 'nvidia' }
-    }
-    $hasFullRuntime = (Test-Path -LiteralPath (Join-Path $binDir 'larp.exe')) -and (Test-Path -LiteralPath (Join-Path $binDir 'SDL3.dll'))
-    $hasExisting = $hasFullRuntime -and (-not $ForceFull)
-    Log-Msg "Fetching latest larp release from GitHub (channel=$chan, mode=$(if ($hasExisting) { 'UPDATE' } else { 'FULL' }))..."
-
-    $headers = @{ 'User-Agent' = 'larp-coop-launcher/3.1'; 'Accept' = 'application/vnd.github+json' }
-    $asset = $null
-    $tagName = ''
-
-    if ($chan -eq 'amd-iceboerg') {
-        $rels = Invoke-RestMethod -Uri 'https://api.github.com/repos/iceboerg00/larp-amd/releases?per_page=10' -Headers $headers
-        foreach ($r in $rels) {
-            if ($r.draft) { continue }
-            $a = $r.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
-            if ($a) { $asset = $a; $tagName = $r.tag_name; break }
-        }
-    } else {
-        $rels = Invoke-RestMethod -Uri 'https://api.github.com/repos/gamingwithhomie/larp/releases?per_page=15' -Headers $headers
-        $gpuPat = if ($chan -eq 'amd-official') { 'windows-amd' } else { 'windows-nvidia' }
-        $kindPat = if ($hasExisting) { 'UPDATE\.zip$' } else { 'FULL\.zip$' }
-        foreach ($r in $rels) {
-            if ($r.draft) { continue }
-            $a = $r.assets | Where-Object { $_.name -match $gpuPat -and $_.name -match $kindPat } | Select-Object -First 1
-            if (-not $a) {
-                $a = $r.assets | Where-Object { $_.name -match $gpuPat -and $_.name -match 'FULL\.zip$' } | Select-Object -First 1
-            }
-            if ($a) { $asset = $a; $tagName = $r.tag_name; break }
-        }
-    }
-
-    if (-not $asset) {
-        throw "Could not find a matching Windows zip asset on GitHub for channel '$chan'."
-    }
-
-    $sizeMb = [Math]::Round($asset.size / 1MB, 1)
-    Log-Msg "Found release $tagName -> $($asset.name) ($sizeMb MB). Downloading..."
+    if ($script:larpDl) { Log-Msg 'larp is already being updated in the background.'; return }
+    $chan = Get-LarpChannel
+    $hasExisting = (Test-LarpHasRuntime) -and (-not $ForceFull)
+    Log-Msg "Fetching the latest larp release from $($LARP_REPOS[$chan]) (mode=$(if ($hasExisting) { 'UPDATE' } else { 'FULL' }))..."
+    $api = Get-LarpReleasesApi $chan
+    $rels = if ($api -match '^https?://') {
+        Invoke-RestMethod -Uri $api -Headers @{ 'User-Agent' = 'larp-coop-launcher/4'; 'Accept' = 'application/vnd.github+json' }
+    } else { Get-Content -LiteralPath $api -Raw | ConvertFrom-Json }
+    $rel = Select-LarpRelease $rels $chan $hasExisting
+    if (-not $rel) { throw "Could not find a Windows zip release on GitHub for channel '$chan'." }
+    Log-Msg "Found larp $($rel.Tag) -> $($rel.Asset.Name) ($([Math]::Round($rel.Asset.Size / 1MB, 1)) MB). Downloading..."
     $tmp = Join-Path $env:TEMP ('larp-gh-' + [guid]::NewGuid().ToString('n'))
-    $zipFile = Join-Path $tmp $asset.name
-    $extDir  = Join-Path $tmp 'extract'
-    New-Item -ItemType Directory -Force $tmp, $extDir | Out-Null
-
+    New-Item -ItemType Directory -Force $tmp | Out-Null
     try {
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipFile -Headers $headers -UseBasicParsing
-        Log-Msg 'Extracting official larp files (preserving saves, cache, options.ini, mods)...'
-        Expand-Archive -LiteralPath $zipFile -DestinationPath $extDir -Force
-
-        $larpExeFound = Get-ChildItem -LiteralPath $extDir -Recurse -Filter 'larp.exe' | Select-Object -First 1
-        if (-not $larpExeFound) { throw 'Downloaded zip did not contain larp.exe!' }
-
-        $srcBinDir = $larpExeFound.Directory.FullName
-        $srcRoot   = if ($larpExeFound.Directory.Name -ieq 'bin') { $larpExeFound.Directory.Parent.FullName } else { $srcBinDir }
-
-        if ($srcBinDir -ne $srcRoot) {
-            $srcShaderRep = Join-Path $srcBinDir 'shader-replace'
-            $dstShaderRep = Join-Path $binDir 'shader-replace'
-            if ((Test-Path -LiteralPath $srcShaderRep) -and (Test-Path -LiteralPath $dstShaderRep)) {
-                Remove-Item -LiteralPath $dstShaderRep -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            Copy-Item -Path (Join-Path $srcBinDir '*') -Destination $binDir -Recurse -Force
-        } else {
-            Copy-Item -LiteralPath $larpExeFound.FullName -Destination (Join-Path $binDir 'larp.exe') -Force
-        }
-
-        foreach ($meta in @('BUILD.txt', 'README.txt')) {
-            $mSrc = Join-Path $srcRoot $meta
-            if (Test-Path -LiteralPath $mSrc) {
-                Copy-Item -LiteralPath $mSrc -Destination (Join-Path $Root $meta) -Force
-            }
-        }
-        Log-Msg "SUCCESS: Updated larp to $tagName ($($asset.name))!"
+        $zip = Join-Path $tmp $rel.Asset.Name
+        $null = Get-ReleaseAsset $rel.Asset $zip
+        Install-LarpZip $rel $zip
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
     Refresh-Status
+}
+
+# Start-up check (in the background, the window never waits for GitHub).
+function Start-LarpCheck {
+    if ($script:larpTask -or $script:larpDl) { return }
+    $script:larpChan = Get-LarpChannel
+    $api = Get-LarpReleasesApi $script:larpChan
+    if ($api -notmatch '^https?://') {
+        try { Complete-LarpCheck (Get-Content -LiteralPath $api -Raw) }
+        catch { Log-Msg "larp update check failed: $($_.Exception.Message)" }
+        return
+    }
+    try {
+        Add-Type -AssemblyName System.Net.Http
+        $c = New-Object System.Net.Http.HttpClient
+        $c.Timeout = [TimeSpan]::FromSeconds(15)
+        $c.DefaultRequestHeaders.UserAgent.ParseAdd('larp-coop-launcher/4')
+        $c.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+        $script:larpClient = $c
+        $script:larpTask = $c.GetStringAsync($api)
+    } catch {
+        Log-Msg "larp update check failed: $($_.Exception.Message)"
+    }
+}
+
+function Complete-LarpCheck([string]$Json) {
+    $rel = Select-LarpRelease ($Json | ConvertFrom-Json) $script:larpChan (Test-LarpHasRuntime)
+    if (-not $rel) { Log-Msg "larp: no release with a Windows zip on $($LARP_REPOS[$script:larpChan])."; return }
+    Set-UpdateKeys @{ larp_latest_seen = $rel.Tag }
+    if (-not (Test-LarpUpdateNeeded $rel)) {
+        Log-Msg "larp is up to date ($(Get-Val (Read-SimpleIni $updatesIni) 'larp_installed' $rel.Tag), $($LARP_REPOS[$script:larpChan]))."
+        Refresh-Status
+        return
+    }
+    Log-Msg "larp update available: $($rel.Tag) from $($LARP_REPOS[$script:larpChan]) ($([Math]::Round($rel.Asset.Size / 1MB)) MB)."
+    if (-not $chkLarpAuto.Checked) { Log-Msg "  'Update larp (GitHub)' on the Install page installs it."; return }
+    if (Get-Process -Name 'larp' -ErrorAction SilentlyContinue) { Log-Msg '  It is installed the next time the launcher starts with GTA VI closed.'; return }
+    Start-LarpDownload $rel
+}
+
+function Start-LarpDownload($Rel) {
+    $tmp = Join-Path $env:TEMP ('larp-gh-' + [guid]::NewGuid().ToString('n'))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $zip = Join-Path $tmp $Rel.Asset.Name
+    Log-Msg "Downloading larp $($Rel.Tag) in the background ($([Math]::Round($Rel.Asset.Size / 1MB, 1)) MB). Play waits until it is installed."
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add('User-Agent', 'larp-coop-launcher/4')
+    if ($Rel.Asset.Url -match '^https?://') {
+        $task = $wc.DownloadFileTaskAsync($Rel.Asset.Url, $zip)
+    } else {
+        Copy-Item -LiteralPath $Rel.Asset.Url -Destination $zip -Force   # local file (testing)
+        $task = [System.Threading.Tasks.Task]::CompletedTask
+    }
+    $script:larpDl = [pscustomobject]@{ Client = $wc; Task = $task; Rel = $Rel; Zip = $zip; Tmp = $tmp }
+    Refresh-Status
+}
+
+function Get-LarpDownloadPercent {
+    $d = $script:larpDl
+    if (-not $d -or $d.Rel.Asset.Size -le 0 -or -not (Test-Path -LiteralPath $d.Zip)) { return 0 }
+    [int][Math]::Min(100, 100 * (Get-Item -LiteralPath $d.Zip).Length / $d.Rel.Asset.Size)
+}
+
+# Called from the 1 s timer.
+function Poll-LarpUpdate {
+    if ($script:larpTask -and $script:larpTask.IsCompleted) {
+        $t = $script:larpTask
+        $script:larpTask = $null
+        try {
+            if ($t.IsFaulted -or $t.IsCanceled) { Log-Msg 'larp update check failed: GitHub did not answer.' }
+            else { Complete-LarpCheck $t.Result }
+        } catch {
+            Log-Msg "larp update check failed: $($_.Exception.Message)"
+        } finally {
+            if ($script:larpClient) { $script:larpClient.Dispose(); $script:larpClient = $null }
+        }
+    }
+    $d = $script:larpDl
+    if (-not $d) { return }
+    if (-not $d.Task.IsCompleted) {
+        # Only the larp part of the status bar, so nothing the user is typing gets reset.
+        $lblStatusBar.Text = $lblStatusBar.Text -replace '^[^|]*', "larp: updating to $($d.Rel.Tag) ($(Get-LarpDownloadPercent)%)   "
+        return
+    }
+    $script:larpDl = $null
+    try {
+        if ($d.Task.IsFaulted -or $d.Task.IsCanceled) { throw 'the download failed.' }
+        Install-LarpZip $d.Rel $d.Zip
+    } catch {
+        Log-Msg "larp update not installed: $($_.Exception.Message) The current larp is unchanged."
+    } finally {
+        $d.Client.Dispose()
+        Remove-Item -LiteralPath $d.Tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Refresh-Status
+    }
 }
 
 function Download-DriveZip([string]$FileId, [string]$OutFile) {
@@ -1628,6 +1834,7 @@ function Save-UpdatePrefs {
     Set-UpdateKeys @{
         auto_check   = $(if ($chkUpdAuto.Checked) { 'on' } else { 'off' })
         auto_install = $(if ($chkUpdAutoInstall.Checked) { 'on' } else { 'off' })
+        larp_auto_update = $(if ($chkLarpAuto.Checked) { 'on' } else { 'off' })
     }
 }
 
@@ -1935,6 +2142,10 @@ function Install-ReleaseUpdate([switch]$Auto) {
 # --- Launch (normal or Safe Start) ---
 function Start-Game([switch]$Safe) {
     Save-AllSettings
+    if ($script:larpDl) {
+        [System.Windows.Forms.MessageBox]::Show("larp $($script:larpDl.Rel.Tag) is still downloading ($(Get-LarpDownloadPercent)%).`r`nPress Play again when the launcher says it is installed.", 'larp update') | Out-Null
+        return
+    }
     $hasValidGame = $false
     if (Test-Path -LiteralPath $gameDirFile) {
         $gdCheck = (Get-Content -LiteralPath $gameDirFile -TotalCount 1).Trim()
@@ -2188,6 +2399,7 @@ $btnRollback.Add_Click({
 
 $chkUpdAuto.Add_CheckedChanged({ Save-UpdatePrefs })
 $chkUpdAutoInstall.Add_CheckedChanged({ Save-UpdatePrefs })
+$chkLarpAuto.Add_CheckedChanged({ Save-UpdatePrefs })
 
 $chkDbgPanel.Add_CheckedChanged({
     Set-CoopKeyLive 'debug_overlay' $(if ($chkDbgPanel.Checked) { 'on' } else { 'off' })
@@ -2418,6 +2630,7 @@ $liveTimer.Interval = 1000
 $liveTimer.Add_Tick({
     Refresh-LivePanel
     Poll-UpdateCheck
+    Poll-LarpUpdate
 })
 $liveTimer.Start()
 
@@ -2425,6 +2638,8 @@ $form.Add_FormClosed({
     $liveTimer.Stop()
     $liveTimer.Dispose()
     if ($script:updClient) { $script:updClient.Dispose() }
+    if ($script:larpClient) { $script:larpClient.Dispose() }
+    if ($script:larpDl) { $script:larpDl.Client.CancelAsync() }
 })
 
 $form.Add_Shown({
@@ -2442,6 +2657,7 @@ $form.Add_Shown({
     }
     Show-LastSessionHint
     if ($chkUpdAuto.Checked) { Start-UpdateCheck }
+    if ($chkLarpAuto.Checked -and -not $needsLarp) { Start-LarpCheck }
 })
 
 $script:suppressDbgEvents = $false
