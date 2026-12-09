@@ -10,16 +10,17 @@
 namespace rage {
 namespace {
 
+// Touches one byte per page under SEH. (VirtualQuery was used before: on the game's huge
+// image and heap regions it took ~2 ms a call in game and halved the frame rate.)
 bool readable_pages(uint64_t p, size_t n) {
-    if (p < 0x10000ULL || p + n < p) return false;
-    MEMORY_BASIC_INFORMATION mi;
-    for (uint64_t q = p & ~0xFFFULL; q < p + n; q += 0x1000ULL) {
-        if (!VirtualQuery(reinterpret_cast<LPCVOID>(q), &mi, sizeof mi) || mi.State != MEM_COMMIT ||
-            (mi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(mi.Protect & 0xEE)) {
-            return false;
-        }
+    if (p < 0x10000ULL || p + n < p || p + n > 0x00007FFFFFFFFFFFULL) return false;
+    __try {
+        for (uint64_t q = p; q < p + n; q = (q & ~0xFFFULL) + 0x1000ULL) (void)*reinterpret_cast<const volatile uint8_t*>(q);
+        if (n) (void)*reinterpret_cast<const volatile uint8_t*>(p + n - 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
-    return true;
 }
 
 }  // namespace

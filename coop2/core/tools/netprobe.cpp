@@ -31,6 +31,7 @@
 #include "net/net_thread.h"
 #include "net/upnp.h"
 #include "proto/hash.h"
+#include "proto/rules.h"
 
 using namespace coop;
 using namespace coop::net;
@@ -172,6 +173,15 @@ int main(int argc, char** argv) {
     // recording again (in a loop), so each side can be tested against one real game.
     const std::string record_world = opt(argc, argv, "--record-world");
     const std::string replay_world = opt(argc, argv, "--replay-world");
+    // Shared-car test: after N seconds the probe "sits" in the first car of the host's traffic
+    // (by its world id), as a player who got into a shared car would.
+    const int take_car_after = std::stoi(opt(argc, argv, "--take-world-car-after", "0"));
+    struct TakenCar {
+        uint16_t id = 0;
+        uint64_t model = 0;
+        Vec3f pos{};
+        bool known = false, locked = false;
+    } world_car;
     struct WorldRec {
         uint32_t ms;
         WorldEntities w;
@@ -243,6 +253,12 @@ int main(int argc, char** argv) {
                 WorldEntities w = replay[replay_at].w;
                 w.seq += replay_seq_base;
                 w.tick_ms = static_cast<uint32_t>(now);
+                if (take_car_after > 0 && !world_car.locked && w.part == 0)
+                    for (const auto& e : w.entities)
+                        if (e.kind == kWorldVehicle && !(e.flags & kWorldHasDriver)) {
+                            world_car = {e.id, e.model_key, e.pos, true, false};
+                            break;
+                        }
                 in.world_entities.push_back(std::move(w));
                 if (++replay_at == replay.size()) {  // loop, with newer seqs
                     replay_at = 0;
@@ -262,6 +278,27 @@ int main(int argc, char** argv) {
             f.player.speed = 3.0f;
             f.player.flags = FLAG_ON_FOOT;
             f.player.char_hash = my_char.load();
+            if (take_car_after > 0 && now - t0 >= uint64_t(take_car_after) * 1000 && world_car.known) {
+                world_car.locked = true;
+                f.player.pos = world_car.pos;
+                f.player.vel = {0, 0, 0};
+                f.player.speed = 0;
+                f.player.flags = FLAG_IN_VEHICLE;
+                VehicleState v;
+                // A joiner sits in its copy of the host's car (the host's own id); a host in
+                // its own traffic car (the id the joiner's copy has).
+                v.net_id = (host ? 0u : kVehIdReceiverOwned) | (kVehIdWorldBase + world_car.id);
+                v.model_key = world_car.model;
+                v.pos = world_car.pos;
+                v.occupied = true;
+                v.seat_index = -1;
+                f.vehicle = v;
+                static bool said = false;
+                if (!said) {
+                    said = true;
+                    std::printf("[TEST] sitting in shared traffic car #%u (net id 0x%08X)\n", world_car.id, v.net_id);
+                }
+            }
             f.capture_ms = now;
             in.frames.push_back(f);
         }
@@ -322,6 +359,14 @@ int main(int argc, char** argv) {
                     if (!world_first_ms) world_first_ms = now;
                     ++world_rx;
                     world_ents += m.w.entities.size();
+                    if (!world_car.locked && m.w.part == 0) {
+                        world_car.known = false;
+                        for (const auto& e : m.w.entities)
+                            if (e.kind == kWorldVehicle && !(e.flags & kWorldHasDriver)) {
+                                world_car = {e.id, e.model_key, e.pos, true, false};
+                                break;
+                            }
+                    }
                     if (rec) {
                         auto bytes = encode(m.w);
                         uint32_t ms = static_cast<uint32_t>(now - world_first_ms);

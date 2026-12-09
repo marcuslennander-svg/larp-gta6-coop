@@ -82,6 +82,11 @@ public:
           world_mirror_(natives_, spawn_ctx_, base),
           player_name_(player_name),
           data_dir_(data_dir) {
+        // A car of the host's traffic that Player 2 gets into is the one car both games know.
+        if (role_ == Role::Host)
+            p2_.set_world_car_lookup([this](uint16_t id) { return world_host_.claim(id); });
+        else
+            p2_.set_world_car_lookup([this](uint16_t id) { return world_mirror_.claim(id); });
         profile_.load_or_create(data_dir, player_name);
         pending_events_.push_back(log::format("Co-op profile %s: Wallet=$%lld Bank=$%lld Car='%s'",
                                               profile_.path().string().c_str(),
@@ -385,7 +390,15 @@ void Runtime::on_elected_frame() {
                             break;
                         }
                     }
-                    vs.net_id = p2_.vehicle_net_id_for(veh);
+                    // A shared traffic car keeps its host id on both sides (no second car).
+                    if (role_ == Role::Host) {
+                        if (auto w = world_host_.world_id_of(veh)) p2_.name_my_vehicle(veh, kVehIdWorldBase + *w);
+                        vs.net_id = p2_.vehicle_net_id_for(veh);
+                    } else if (auto w = world_mirror_.world_id_of(veh)) {
+                        vs.net_id = kVehIdReceiverOwned | (kVehIdWorldBase + *w);
+                    } else {
+                        vs.net_id = p2_.vehicle_net_id_for(veh);
+                    }
                     vs.occupied = true;
                     vs.tick_ms = ps.tick_ms;
                     f.vehicle = vs;
@@ -1284,7 +1297,8 @@ void Runtime::run_world_sync(Entity me, bool live, bool in_vehicle, const std::a
         std::vector<WorldPlayer> players{{pos, in_vehicle}};
         if (remote_.player) players.push_back({remote_.player->pos, (remote_.player->flags & FLAG_IN_VEHICLE) != 0});
         // Our own ped first (the census checks whether scan handles compare equal to it).
-        const std::vector<Entity> ex{me, my_veh, p2_.ped(), p2_.vehicle(), personal_veh_, saved_story_ped_, borrowed_npc_ped_};
+        std::vector<Entity> ex{me, my_veh, p2_.ped(), p2_.vehicle(), personal_veh_, saved_story_ped_, borrowed_npc_ped_};
+        for (Entity v : p2_.my_vehicles()) ex.push_back(v);  // cars Player 2 knows by id (shared ones they took)
         if (auto out = world_host_.tick(now, players, ex, pending_events_)) world_out_ = std::move(*out);
         return;
     }

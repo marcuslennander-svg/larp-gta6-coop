@@ -59,8 +59,9 @@ uint32_t Player2::my_vehicle_id(Entity veh) {
         if (e == veh) return id;
     uint32_t id = next_my_veh_id_;
     // Stay clear of the flag bit and of the legacy id when wrapping.
-    uint32_t nx = (next_my_veh_id_ + 1) & ~kVehIdReceiverOwned;
-    next_my_veh_id_ = nx < kVehIdFirst ? kVehIdFirst : nx;
+    // ... and below the shared traffic ids.
+    uint32_t nx = next_my_veh_id_ + 1;
+    next_my_veh_id_ = nx < kVehIdFirst || nx >= kVehIdWorldBase ? kVehIdFirst : nx;
     if (my_veh_ids_.size() >= kMaxMyVehIds) my_veh_ids_.erase(my_veh_ids_.begin());
     my_veh_ids_.push_back({veh, id});
     return id;
@@ -71,9 +72,29 @@ uint32_t Player2::vehicle_net_id_for(Entity veh) {
     return my_vehicle_id(veh);
 }
 
-std::optional<Entity> Player2::my_vehicle_by_id(uint32_t id) const {
+void Player2::name_my_vehicle(Entity veh, uint32_t id) {
+    for (auto& [e, i] : my_veh_ids_)
+        if (e == veh) return;  // keeps the id Player 2 already knows it by
+    std::erase_if(my_veh_ids_, [&](auto& p) { return p.second == id; });
+    if (my_veh_ids_.size() >= kMaxMyVehIds) my_veh_ids_.erase(my_veh_ids_.begin());
+    my_veh_ids_.push_back({veh, id});
+}
+
+std::vector<Entity> Player2::my_vehicles() const {
+    std::vector<Entity> v;
+    for (auto& [e, i] : my_veh_ids_) v.push_back(e);
+    return v;
+}
+
+std::optional<Entity> Player2::my_vehicle_by_id(uint32_t id) {
     for (auto& [e, i] : my_veh_ids_)
         if (i == id && n_.does_entity_exist(e)) return e;
+    // One of our traffic cars they got into (host): the real car, ours from now on.
+    if (auto w = world_vehicle_id(id); w && world_car_lookup_)
+        if (auto e = world_car_lookup_(*w)) {
+            name_my_vehicle(*e, id);
+            return e;
+        }
     return std::nullopt;
 }
 
@@ -393,6 +414,24 @@ void Player2::update(Entity me, uint32_t local_char_hash, uint64_t frame, const 
     std::optional<Entity> in_my_car;
     if (rv && rv->occupied)
         if (auto id = receiver_owned_vehicle_id(rv->net_id)) in_my_car = my_vehicle_by_id(*id);
+
+    // Their car is one of the host's traffic cars we show a copy of (joiner): that copy
+    // becomes Player 2's car, so no second car appears.
+    if (!in_my_car && rv && world_car_lookup_ && !receiver_owned_vehicle_id(rv->net_id) && rv->net_id != veh_remote_id_)
+        if (auto w = world_vehicle_id(rv->net_id))
+            if (auto e = world_car_lookup_(*w)) {
+                if (veh_.valid() && veh_ != *e && n_.does_entity_exist(veh_)) {
+                    n_.remove_blip(veh_blip_);
+                    if (!(n_.is_ped_in_any_vehicle(me) && n_.get_vehicle_ped_is_using(me) == veh_)) n_.delete_vehicle(veh_);
+                }
+                veh_spawner_.cancel(ctx_.base(), n_);
+                veh_ = *e;
+                veh_remote_id_ = rv->net_id;
+                veh_model_ = rv->model_key;
+                auto p = n_.get_entity_coords(veh_);
+                attach_blip(veh_blip_, veh_, p ? *p : Vec3::of(rv->pos), "blip_style_personal_vehicle", "blip_car", false);
+                events.push_back(log::format("PLAYER 2 took a shared traffic car (#%u) - no second car spawned", *w));
+            }
 
     const bool v_alive = veh_alive();
     if (!v_alive) {

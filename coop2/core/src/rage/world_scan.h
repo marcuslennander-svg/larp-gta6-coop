@@ -23,6 +23,12 @@ struct ScanHit {
 int scan_entities(uintptr_t base, bool vehicles, const Vec3& pos, float radius, ScanHit* out, int max_out);
 
 // Reads a float from the game image (base + rva); NaN if unreadable. For read-back checks.
+// Where scan time goes (since the last call).
+struct ScanStats {
+    double query_ms = 0, loop_ms = 0;
+    uint64_t calls = 0, raw = 0;
+};
+ScanStats scan_stats_take();
 float read_image_float(uintptr_t base, uint32_t rva);
 
 }  // namespace rage

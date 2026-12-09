@@ -12,6 +12,13 @@ namespace coop {
 constexpr uint32_t kVehIdReceiverOwned = 0x80000000u;
 constexpr uint32_t kVehIdLegacy = 1;  // every car's id before cars were told apart
 constexpr uint32_t kVehIdFirst = 2;   // first id handed out for our own cars
+// Ids from here name the HOST's traffic cars (base + the world id the joiner shows the car
+// under), so a player who gets into a shared car names the one car both games have.
+constexpr uint32_t kVehIdWorldBase = 0x40000000u;
+inline std::optional<uint16_t> world_vehicle_id(uint32_t id) {
+    if (id < kVehIdWorldBase || id >= kVehIdWorldBase + 0x10000u) return std::nullopt;
+    return static_cast<uint16_t>(id - kVehIdWorldBase);
+}
 
 inline bool is_story_char(uint32_t h) { return h == kCharJason || h == kCharLucia; }
 inline uint32_t other_story_char(uint32_t h) {

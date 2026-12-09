@@ -4,6 +4,7 @@
 // Port of engine.rs sync_player2 / despawn_player2 and helpers (v4.1.4), with their clothes
 // (wardrobe sync) put on their story character.
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -38,6 +39,14 @@ public:
 
     // The id to send for the car we sit in (our copy of P2's car names THEIR car).
     uint32_t vehicle_net_id_for(rage::Entity veh);
+    // Gives one of our cars a fixed id (a shared traffic car: kVehIdWorldBase + world id).
+    void name_my_vehicle(rage::Entity veh, uint32_t id);
+    // Our cars Player 2 knows by id (kept out of the traffic stream).
+    std::vector<rage::Entity> my_vehicles() const;
+    // Finds the car behind a shared traffic id (host: the real car; joiner: our copy, handed
+    // over to Player 2). Unset: shared cars are spawned like any other.
+    using WorldCarLookup = std::function<std::optional<rage::Entity>(uint16_t world_id)>;
+    void set_world_car_lookup(WorldCarLookup f) { world_car_lookup_ = std::move(f); }
     void prune_my_vehicle_ids();
 
     bool ped_alive() const;
@@ -75,7 +84,7 @@ private:
     void drive_toward(rage::Entity veh, const VehicleState& rv) const;
     void adopt_ped(rage::Entity ped, const PlayerState* rp);
     uint32_t my_vehicle_id(rage::Entity veh);
-    std::optional<rage::Entity> my_vehicle_by_id(uint32_t id) const;
+    std::optional<rage::Entity> my_vehicle_by_id(uint32_t id);
     void attach_blip(int32_t& slot, rage::Entity e, rage::Vec3 pos, const char* style, const char* icon,
                      bool pulse) const;
     void move_on_foot(const PlayerState& rp, uint64_t frame);
@@ -120,6 +129,7 @@ private:
     // our own cars' ids
     std::vector<std::pair<rage::Entity, uint32_t>> my_veh_ids_;
     uint32_t next_my_veh_id_ = kVehIdFirst;
+    WorldCarLookup world_car_lookup_;
 
     uint64_t rebuilds_ = 0, moves_ = 0;
 };

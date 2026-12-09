@@ -18,7 +18,9 @@ constexpr int kScanMax = 64;               // per kind and centre
 constexpr float kMirrorRangeM = 220.0f;    // joiner: copies only this close to us
 constexpr float kCullRadiusM = 220.0f;     // joiner: our own ambient entities removed this close
 constexpr int kCullPerPass = 10;
-constexpr uint64_t kCullEveryFrames = 10;
+constexpr uint64_t kCullEveryFrames = 10;     // alternating cars and people
+constexpr uint64_t kUpkeepEveryFrames = 15;   // gone/too-far check of our copies
+constexpr uint64_t kSettledFrames = 20;       // a parked copy that sits right is left alone this long
 constexpr uint64_t kLiveMs = 3000;         // joiner: host stream counts as live this long
 constexpr uint64_t kCensusMs = 10000;
 constexpr uint64_t kRetryMs = 5000;
@@ -44,6 +46,17 @@ std::string pop_histogram(const std::array<int, 16>& h) {
     return s.empty() ? "-" : s;
 }
 
+using PClock = std::chrono::steady_clock;
+double ms_since(PClock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(PClock::now() - t0).count();
+}
+
+std::string prof_text(const char* name, WorldProf& p) {
+    std::string s = log::format("%s avg=%.2f max=%.2f", name, p.avg(), p.max_ms);
+    p.clear();
+    return s;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------
@@ -54,6 +67,26 @@ void WorldHost::reset() {
     vel_ = world::VelocityTracker{};
     last_sent_ = 0;
     sent_ptrs_.clear();
+    sent_cars_.clear();
+}
+
+std::optional<uint16_t> WorldHost::world_id_of(Entity veh) const {
+    if (!veh.valid()) return std::nullopt;
+    for (const auto& [id, c] : sent_cars_)
+        if (c.handle == veh) return id;
+    return std::nullopt;
+}
+
+std::optional<Entity> WorldHost::claim(uint16_t id) {
+    auto it = sent_cars_.find(id);
+    if (it == sent_cars_.end() || !n_.does_entity_exist(it->second.handle)) return std::nullopt;
+    const Entity car = it->second.handle;
+    sent_cars_.erase(it);
+    ++claims_;
+    n_.set_entity_as_mission_entity(car);  // Player 2 drives it now: the game must not remove it
+    const Entity driver = n_.get_ped_in_vehicle_seat(car, -1);
+    if (driver.valid() && driver != n_.player_ped_id()) n_.delete_ped(driver);
+    return car;
 }
 
 std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const std::vector<WorldPlayer>& players,
@@ -61,6 +94,7 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
                                                           std::vector<std::string>& events) {
     if (players.empty() || now_ms - last_scan_ms_ < world::kScanIntervalMs) return std::nullopt;
     last_scan_ms_ = now_ms;
+    const auto t0 = PClock::now();
 
     // Scan around us, and around Player 2 too when they are far enough away to need it.
     std::vector<Vec3f> centres{players[0].pos};
@@ -100,6 +134,8 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
     // Ambient only, nothing of ours or a player's, no dead people. People sitting in cars
     // aren't sent on their own: they ride along as their car's driver (GET_PED_IN_VEHICLE_SEAT
     // -1 found almost no ambient drivers in game, so the car is found from the person).
+    prof_grid_.add(ms_since(t0));
+    const auto t_filter = PClock::now();
     std::vector<world::Candidate> cands;
     std::vector<const Found*> cand_src;
     std::vector<Vec3f> cand_vel;
@@ -137,6 +173,8 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
     for (const auto& pl : players) player_pos.push_back(pl.pos);
     auto picked = world::pick_nearest(cands, player_pos, world::kBubbleRadiusM, world::kMaxVehicles, world::kMaxPeds);
 
+    prof_filter_.add(ms_since(t_filter));
+    const auto t_pick = PClock::now();
     std::vector<WorldEntity> ents;
     std::vector<uint64_t> sent_now;
     int moving = 0;
@@ -161,6 +199,7 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
                     break;
                 }
         }
+        if (f.kind == kWorldVehicle) sent_cars_[e.id] = {f.hit.handle, now_ms};
         ents.push_back(e);
         sent_now.push_back(f.hit.ptr);
     }
@@ -180,10 +219,13 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
             e.driver_model = stand_in;
             ++stand_ins;
         }
+    prof_pick_.add(ms_since(t_pick));
     sent_ptrs_ = std::move(sent_now);
     ids_.forget_unseen(now_ms);
+    std::erase_if(sent_cars_, [&](const auto& p) { return now_ms - p.second.seen_ms > 5000; });
     vel_.forget_older_than(now_ms, 5000);
     last_sent_ = ents.size();
+    prof_.add(ms_since(t0));
 
     if (now_ms - last_census_ms_ >= kCensusMs) {
         last_census_ms_ = now_ms;
@@ -212,10 +254,19 @@ std::optional<std::vector<WorldEntities>> WorldHost::tick(uint64_t now_ms, const
                 self = log::format("yes pop=%u type=%u", world::pop_type_from_flags(f.hit.flags_e8), f.hit.type);
         events.push_back(log::format(
             "WORLD host: scan centres=%zu hits=%d unique=%zu ambient=%zu riding=%zu sent=%zu (cars=%d moving=%d with driver=%d, people=%zu) "
-            "stand_in_drivers=%d moving_car_seats=[%s] ids=%zu pops=[%s] self_hit=%s",
+            "stand_in_drivers=%d moving_car_seats=[%s] ids=%zu pops=[%s] self_hit=%s p2_took=%llu",
             centres.size(), scanned, found.size(), cands.size(), drivers.size(), ents.size(), veh, moving, with_driver,
             ents.size() - size_t(veh), stand_ins, seats.c_str(),
-            ids_.size(), pop_histogram(pops).c_str(), self.c_str()));
+            ids_.size(), pop_histogram(pops).c_str(), self.c_str(), (unsigned long long)claims_));
+        const unsigned long long scans = prof_.n;
+        const std::string scan = prof_text("scan", prof_) + " | " + prof_text("grid", prof_grid_) + " | " +
+                                 prof_text("filter", prof_filter_) + " | " + prof_text("pick", prof_pick_);
+        events.push_back(log::format("WORLD host perf (ms per scan, %llu scans): %s", scans, scan.c_str()));
+        const rage::ScanStats st = rage::scan_stats_take();
+        events.push_back(log::format("WORLD grid calls=%llu query=%.1f ms (%.2f each) after=%.1f ms (%.2f each) raw_hits=%.0f each",
+                                     (unsigned long long)st.calls, st.query_ms, st.calls ? st.query_ms / double(st.calls) : 0.0,
+                                     st.loop_ms, st.calls ? st.loop_ms / double(st.calls) : 0.0,
+                                     st.calls ? double(st.raw) / double(st.calls) : 0.0));
     }
     return world::split_scan(ents, ++seq_, static_cast<uint32_t>(now_ms));
 }
@@ -229,6 +280,28 @@ bool WorldMirror::is_ours(const Entity& e) const {
     for (const auto& o : orphans_)
         if (o.m.ent == e || o.m.driver == e) return true;
     return false;
+}
+
+std::optional<Entity> WorldMirror::claim(uint16_t id) {
+    auto it = mirrors_.find(id);
+    if (it == mirrors_.end() || it->second.kind != kWorldVehicle || it->second.taken) return std::nullopt;
+    if (!n_.does_entity_exist(it->second.ent)) return std::nullopt;
+    Mirror& m = it->second;
+    if (m.driver.valid() && n_.does_entity_exist(m.driver)) n_.delete_ped(m.driver);  // the host drives it now
+    const Entity car = m.ent;
+    mirrors_.erase(it);
+    claimed_.push_back(id);
+    ++claimed_count_;
+    return car;
+}
+
+std::optional<uint16_t> WorldMirror::world_id_of(Entity veh) const {
+    if (!veh.valid()) return std::nullopt;
+    for (const auto& [e, id] : taken_)
+        if (e == veh) return id;
+    for (const auto& [id, m] : mirrors_)
+        if (m.ent == veh) return id;
+    return std::nullopt;
 }
 
 void WorldMirror::delete_mirror(Mirror& m) {
@@ -248,15 +321,16 @@ void WorldMirror::despawn_all(std::vector<std::string>& events) {
     for (auto& o : orphans_) delete_mirror(o.m);
     orphans_.clear();
     tracks_.clear();
+    claimed_.clear();
     retry_after_ms_.clear();
     if (active_) events.push_back(log::format("WORLD join: host traffic stream ended - removed %zu copies, own traffic back on", n));
     active_ = false;
 }
 
-void WorldMirror::cull_ambient(const Vec3f& my_pos, Entity me_vehicle, bool in_vehicle, const std::vector<Entity>& exclude,
+void WorldMirror::cull_ambient(const Vec3f& my_pos, Entity me_vehicle, bool in_vehicle, bool vehicles, const std::vector<Entity>& exclude,
                                std::vector<std::string>& events) {
     int deleted = 0;
-    for (bool vehicles : {true, false}) {
+    {
         int n = rage::scan_entities(base_, vehicles, Vec3::of(my_pos), kCullRadiusM, g_hits, kScanMax);
         for (int i = n - 1; i >= 0 && deleted < kCullPerPass; --i) {  // furthest first: less pop-in near us
             const ScanHit& h = g_hits[i];
@@ -290,7 +364,7 @@ void WorldMirror::start_spawns(const Vec3f& my_pos) {
     // Nearest missing ones first.
     std::vector<std::pair<float, uint16_t>> want;
     for (const auto& [id, t] : tracks_.tracks()) {
-        if (mirrors_.count(id)) continue;
+        if (mirrors_.count(id) || std::find(claimed_.begin(), claimed_.end(), id) != claimed_.end()) continue;
         float d = dist3(t.e.pos, my_pos);
         if (d > kMirrorRangeM) continue;
         bool busy = false;
@@ -383,7 +457,7 @@ void WorldMirror::tick_jobs(std::vector<std::string>& events) {
     }
 }
 
-void WorldMirror::move_vehicle(Mirror& m, const world::Track& t, uint64_t now_ms) {
+void WorldMirror::move_vehicle(Mirror& m, const world::Track& t, uint64_t now_ms, uint64_t frame) {
     const Vec3f target = world::predict(t, now_ms);
     auto c = n_.get_entity_coords(m.ent);
     if (!c) return;
@@ -398,6 +472,7 @@ void WorldMirror::move_vehicle(Mirror& m, const world::Track& t, uint64_t now_ms
     } else if (speed < 0.3f && dist < 1.0f) {
         n_.set_entity_velocity(m.ent, Vec3{});
         n_.set_entity_heading(m.ent, lerp_angle_rad(n_.get_entity_heading(m.ent), t.e.heading, 0.3f));
+        m.next_check_frame = frame + kSettledFrames;
     } else {
         // The host's velocity plus a pull toward where it is (as Player 2's car).
         float corr[3] = {(target[0] - cur[0]) * 2.5f, (target[1] - cur[1]) * 2.5f,
@@ -445,6 +520,8 @@ void WorldMirror::move_ped(Mirror& m, const world::Track& t, uint64_t now_ms, ui
         n_.clear_ped_tasks_immediately(m.ent);
         m.moving = false;
         n_.set_entity_heading(m.ent, t.e.heading);
+    } else {
+        m.next_check_frame = frame + 10;  // standing where the host's is: look again later
     }
 }
 
@@ -481,10 +558,10 @@ void WorldMirror::tick(uint64_t frame, uint64_t now_ms, Entity me, const Vec3f& 
             }
         }
         events.push_back(log::format(
-            "WORLD join: tracks=%zu copies=%zu (cars=%d drivers=%d people=%d taken=%d) spawned=%llu adopted=%llu failed=%llu culled=%llu "
+            "WORLD join: tracks=%zu copies=%zu (cars=%d drivers=%d people=%d taken=%d) spawned=%llu adopted=%llu p2_took=%llu failed=%llu culled=%llu "
             "own_ambient_left=%d pops=[%s] density=[ped %.2f scenA %.2f scenB %.2f randVeh %.2f parked %.2f] packets=%llu",
             tracks_.tracks().size(), mirrors_.size(), veh, drivers, ped, taken, (unsigned long long)spawned_,
-            (unsigned long long)adopted_,
+            (unsigned long long)adopted_, (unsigned long long)claimed_count_,
             (unsigned long long)spawn_failed_, (unsigned long long)culled_, own, pop_histogram(pops).c_str(),
             rage::read_image_float(base_, kPedDensityRva), rage::read_image_float(base_, kScenarioARva),
             rage::read_image_float(base_, kScenarioBRva), rage::read_image_float(base_, kRandomVehRva),
@@ -514,13 +591,26 @@ void WorldMirror::tick(uint64_t frame, uint64_t now_ms, Entity me, const Vec3f& 
         events.push_back(log::format(
             "WORLD join: position error cars avg=%.2f max=%.2f m, people avg=%.2f max=%.2f m, moving (%d) avg=%.2f max=%.2f m",
             avg(err_sum[0], err_n[0]), err_max[0], avg(err_sum[1], err_n[1]), err_max[1], mov_n, avg(mov_sum, mov_n), mov_max));
+        const unsigned long long frames = prof_total_.n;
+        const std::string a = prof_text("total", prof_total_), b = prof_text("cull", prof_cull_),
+                          c = prof_text("move", prof_move_), d = prof_text("spawn", prof_spawn_),
+                          e = prof_text("upkeep", prof_upkeep_);
+        events.push_back(log::format("WORLD join perf (ms per frame, %llu frames): %s | %s | %s | %s | %s", frames, a.c_str(),
+                                     b.c_str(), c.c_str(), d.c_str(), e.c_str()));
     }
+    const auto t_total = PClock::now();
     n_.suppress_ambient_population_this_frame();
 
     const bool in_vehicle = me_vehicle.valid();
-    if (frame % kCullEveryFrames == 0) cull_ambient(my_pos, me_vehicle, in_vehicle, exclude, events);
+    if (frame % kCullEveryFrames == 0) {
+        const auto t = PClock::now();
+        cull_ambient(my_pos, me_vehicle, in_vehicle, (frame / kCullEveryFrames) % 2 == 0, exclude, events);
+        prof_cull_.add(ms_since(t));
+    }
 
+    const auto t_upkeep = PClock::now();
     for (uint16_t id : tracks_.expire(now_ms)) {
+        std::erase(claimed_, id);
         auto it = mirrors_.find(id);
         if (it != mirrors_.end()) {
             if (it->second.taken) {
@@ -541,11 +631,11 @@ void WorldMirror::tick(uint64_t frame, uint64_t now_ms, Entity me, const Vec3f& 
         }
     }
     // Copies we can no longer find (the game removed them) or too far from us now.
-    for (auto it = mirrors_.begin(); it != mirrors_.end();) {
+    for (auto it = mirrors_.begin(); frame % kUpkeepEveryFrames == 0 && it != mirrors_.end();) {
         auto t = tracks_.tracks().find(it->first);
         bool gone = !n_.does_entity_exist(it->second.ent);
-        bool far = t != tracks_.tracks().end() && dist3(t->second.e.pos, my_pos) > kMirrorRangeM + 30.0f;
-        if (gone || far) {
+        bool too_far = t != tracks_.tracks().end() && dist3(t->second.e.pos, my_pos) > kMirrorRangeM + 30.0f;
+        if (gone || too_far) {
             if (gone) it->second.ent = Entity{};
             delete_mirror(it->second);
             it = mirrors_.erase(it);
@@ -554,14 +644,26 @@ void WorldMirror::tick(uint64_t frame, uint64_t now_ms, Entity me, const Vec3f& 
         }
     }
 
+    prof_upkeep_.add(ms_since(t_upkeep));
+
+    const auto t_spawn = PClock::now();
     tick_jobs(events);
     start_spawns(my_pos);
+    prof_spawn_.add(ms_since(t_spawn));
 
+    const auto t_move = PClock::now();
     for (auto& [id, m] : mirrors_) {
         if (m.taken) continue;
+        if (frame < m.next_check_frame && m.kind == kWorldVehicle) {
+            // A settled parked copy is left alone until the host's car moves.
+            auto t = tracks_.tracks().find(id);
+            if (t != tracks_.tracks().end() && !world::is_moving(t->second.e.vel)) continue;
+        }
         if (m.kind == kWorldVehicle && in_vehicle && m.ent == me_vehicle) {
             // We got into the host's car: it is ours from now on.
             m.taken = true;
+            taken_.push_back({m.ent, id});
+            if (taken_.size() > 16) taken_.erase(taken_.begin());
             if (m.driver.valid() && n_.does_entity_exist(m.driver)) n_.delete_ped(m.driver);
             m.driver = Entity{};
             events.push_back(log::format("WORLD join: we took copy #%u - it stays with us", id));
@@ -569,9 +671,12 @@ void WorldMirror::tick(uint64_t frame, uint64_t now_ms, Entity me, const Vec3f& 
         }
         auto t = tracks_.tracks().find(id);
         if (t == tracks_.tracks().end()) continue;
-        if (m.kind == kWorldVehicle) move_vehicle(m, t->second, now_ms);
-        else if ((frame + id) % 2 == 0) move_ped(m, t->second, now_ms, frame);
+        if (m.kind == kWorldVehicle) move_vehicle(m, t->second, now_ms, frame);
+        else if ((frame + id) % 2 == 0 && (frame >= m.next_check_frame || world::is_moving(t->second.e.vel)))
+            move_ped(m, t->second, now_ms, frame);
     }
+    prof_move_.add(ms_since(t_move));
+    prof_total_.add(ms_since(t_total));
     (void)me;
 }
 

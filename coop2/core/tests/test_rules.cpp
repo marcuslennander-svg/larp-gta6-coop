@@ -32,6 +32,13 @@ TEST(vehicle_ids) {
     CHECK(!receiver_owned_vehicle_id(7));
     CHECK(receiver_owned_vehicle_id(kVehIdReceiverOwned | 7) == 7u);
     CHECK(kVehIdFirst != kVehIdLegacy);
+    // Host traffic cars: base + world id, also when named as the receiver's car.
+    CHECK(world_vehicle_id(kVehIdWorldBase + 0x1234) == uint16_t(0x1234));
+    CHECK(!world_vehicle_id(kVehIdWorldBase - 1));
+    CHECK(!world_vehicle_id(kVehIdWorldBase + 0x10000));
+    CHECK(!world_vehicle_id(7));
+    auto r = receiver_owned_vehicle_id(kVehIdReceiverOwned | (kVehIdWorldBase + 5));
+    CHECK(r && world_vehicle_id(*r) == uint16_t(5));
 }
 
 TEST(debounce_waits_for_a_stable_value) {

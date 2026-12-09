@@ -36,6 +36,8 @@ constexpr uint16_t kFirstHostId = 1, kLastHostId = 0x7FFF;
 // 7 mission (script-owned, like everything this mod spawns).
 inline uint8_t pop_type_from_flags(uint32_t dword_e8) { return static_cast<uint8_t>((dword_e8 >> 18) & 0xF); }
 inline bool is_ambient_pop(uint8_t pop) { return pop >= 1 && pop <= 5; }
+// Moving enough that a copy has to follow it every frame.
+inline bool is_moving(const Vec3f& v, float min_speed = 0.3f) { return v[0] * v[0] + v[1] * v[1] > min_speed * min_speed; }
 
 // A car or person the host found, before it has an id.
 struct Candidate {
